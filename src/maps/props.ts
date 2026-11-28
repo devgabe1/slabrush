@@ -82,6 +82,48 @@ export const PROP_KINDS = Object.keys(PROPS) as PropKind[];
  * Wall pieces never are: the wall they hang on already is.
  */
 export const propBlocks = (k: PropKind): boolean => PROPS[k].mount === 'floor' && PROPS[k].height > 0.1;
+
+/**
+ * The shape a decoration blocks, in its own frame: its centre is (x, z) from where it
+ * stands, and a rectangle's hx runs along the object's own x (its length, as drawn) and
+ * hz along its z. A round part is a circle of radius r. A piece with a gap (an arch's
+ * two legs) is several parts, so the gap stays open. Turned by the decoration's yaw.
+ */
+export type FootPart =
+  | { shape: 'round'; r: number; x?: number; z?: number }
+  | { shape: 'rect'; hx: number; hz: number; x?: number; z?: number };
+const round = (r: number, x = 0, z = 0): FootPart => ({ shape: 'round', r, x, z });
+const rect = (hx: number, hz: number, x = 0, z = 0): FootPart => ({ shape: 'rect', hx, hz, x, z });
+
+/** Where each kind blocks. Wall kinds never block, so their parts are only a record of their size. */
+export const FOOTPRINT: Record<PropKind, FootPart[]> = {
+  painting: [rect(0.85, 0.05)], torch: [round(0.2)], lantern: [round(0.2)], vase: [round(0.3)],
+  plant: [round(0.45)], banner: [rect(0.6, 0.05)], rug: [rect(1.2, 1.2)], flag: [round(0.15)], clock: [round(0.6)],
+  statue: [round(0.6)], column: [round(0.55)], fountain: [round(1.9)], tapestry: [rect(1.3, 0.05)],
+  brazier: [round(0.7)], bench: [rect(1.2, 0.4)], palm: [round(0.35)], obelisk: [rect(1.1, 1.1)],
+  arch: [rect(0.45, 0.45, -2, 0), rect(0.45, 0.45, 2, 0)], mural: [rect(3, 0.1)], totem: [round(0.8)], oak: [round(0.5)],
+  scarab: [round(0.75)], ankh: [rect(0.5, 0.05)], eyeOfHorus: [round(0.6)], stele: [rect(0.5, 0.2)],
+  canopicJars: [round(0.45)], papyrusReeds: [round(0.5)], lotusBowl: [round(0.5)], ushabti: [round(0.2)],
+  offeringTable: [rect(0.7, 0.5)], pharaoh: [round(0.45)], anubis: [round(0.45)], papyrusColumn: [round(0.5)],
+  lotusColumn: [round(0.5)], chariot: [rect(1.2, 0.5)], sarcophagus: [rect(0.5, 0.35)], sphinx: [rect(2.3, 1.0)],
+  pylon: [rect(2.6, 0.8)], stepPyramid: [rect(2.8, 2.8)], solarBarque: [rect(2.0, 0.6)], colossus: [round(1.4)],
+};
+
+/** Corners of a convex footprint (x, z), counter-clockwise seen from above, for each part of a decoration at pos, turned by yaw. */
+export function footprintPlans(kind: PropKind, pos: { x: number; z: number }, yaw: number): { x: number; z: number }[][] {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  // Local (lx, lz) to world, as the renderer turns it (a rotation about y by yaw).
+  const turn = (lx: number, lz: number) => ({ x: pos.x + lx * c + lz * s, z: pos.z - lx * s + lz * c });
+  return FOOTPRINT[kind].map((p) => {
+    const ox = p.x ?? 0, oz = p.z ?? 0;
+    if (p.shape === 'rect') {
+      return [turn(ox + p.hx, oz + p.hz), turn(ox - p.hx, oz + p.hz), turn(ox - p.hx, oz - p.hz), turn(ox + p.hx, oz - p.hz)];
+    }
+    // A 16-sided polygon with its corners on the circle: a convex stand-in for the round part.
+    const n = 16;
+    return Array.from({ length: n }, (_, i) => turn(ox + p.r * Math.cos((i * 2 * Math.PI) / n), oz + p.r * Math.sin((i * 2 * Math.PI) / n)));
+  });
+}
 export const PROP_SIZES: PropSize[] = ['small', 'medium', 'large'];
 
 export const propName = (k?: PropKind): string => (k && PROPS[k] ? PROPS[k].name : 'DECORATION');
