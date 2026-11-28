@@ -5,10 +5,16 @@ import { moverFraction } from '../sim/world';
 import { buildSolidMesh, darkBoxes } from './mapMesh';
 import { FRAMES, billboardTexture } from './billboards';
 import { Life } from './life';
+import { Smoke } from './smoke';
 import { buildProps } from './props';
 
 // The parts of a map that move or glow: moving brushes, jump pads,
 // teleporters, low-gravity volumes, plus the "am I in a dark area" test.
+
+/** A match dark zone's cover, and the shadowed side of the smoke over it: near black. */
+const SMOKE_COLOR = 0x0b0c0f;
+/** How much of the room behind a dark zone's cover it blots out: 1 is solid, lower lets a glimpse through. */
+const COVER_OPACITY = 0.82;
 
 const TELE_COLORS = [0x3ae8ff, 0xff5ae8, 0x8aff3a, 0xffa23a];
 
@@ -41,6 +47,8 @@ export class MapExtras {
   private dark: { min: Vec3; max: Vec3; level?: number; tint?: number; fog?: [number, number] }[] = [];
   /** Match dark zones that hide what is inside them from outside (empty on a map without them, or in the lab). */
   private conceal: { min: Vec3; max: Vec3 }[] = [];
+  /** The smoke boiling over those zones' covers (looks only). */
+  private smoke: Smoke | null = null;
   private owned: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = [];
 
   /** The sea's texture, drifting slowly (when the map has one). */
@@ -50,17 +58,26 @@ export class MapExtras {
     this.water = (mats.water as THREE.MeshLambertMaterial | undefined)?.map ?? null;
     this.dark = darkBoxes(map.triggers);
     if (conceal) {
-      // A match's dark zone is a black wall from outside: depth hides whatever is inside it (players, shots, effects),
-      // so nobody outside can see in or through it. Inset a little, so the zone's own walls still show their edges.
+      // A match's dark zone is a dark, smoky cover from outside: the room behind it shows faintly (COVER_OPACITY),
+      // but nobody inside does. GameRenderer hides the players and projectiles in it, and the cover writes depth
+      // and is drawn before every other see-through thing, so flashes, tracers and puffs inside fail the depth test.
+      // Inset a little, so the zone's own walls still show their edges.
       this.conceal = this.dark;
-      const black = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      const black = new THREE.MeshBasicMaterial({ color: SMOKE_COLOR, transparent: true, opacity: COVER_OPACITY, depthWrite: true });
       this.owned.push(black);
       for (const b of this.dark) {
         const geo = new THREE.BoxGeometry(b.max.x - b.min.x - 0.1, b.max.y - b.min.y - 0.1, b.max.z - b.min.z - 0.1);
         this.owned.push(geo);
         const wall = new THREE.Mesh(geo, black);
+        wall.renderOrder = -3; // before the other see-through things (the sky dome is -2)
         wall.position.set((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2);
         this.group.add(wall);
+      }
+      // and smoke over its edges, so it reads as a cloud, not a box (render/smoke.ts)
+      if (this.dark.length) {
+        this.smoke = new Smoke(this.dark, SMOKE_COLOR, COVER_OPACITY);
+        this.owned.push(...this.smoke.owned);
+        this.group.add(this.smoke.group);
       }
     }
     for (const s of map.solids) {
@@ -372,6 +389,11 @@ export class MapExtras {
       if (p.x > b.min.x && p.x < b.max.x && p.y > b.min.y && p.y < b.max.y && p.z > b.min.z && p.z < b.max.z) k = Math.max(k, b.level ?? 1);
     }
     return k;
+  }
+
+  /** Let the smoke over the dark zones drift (hidden while the camera is inside its zone). */
+  updateSmoke(time: number, cam: Vec3): void {
+    this.smoke?.update(time, cam);
   }
 
   /** Is `p` hidden from a viewer at `from`? Only a match's dark zone hides: from outside it, nothing inside can be seen or heard. */

@@ -314,6 +314,7 @@ export class GameRenderer {
 
   /** Fade towards near-black fog and dim lights while the camera is in a dark area. */
   private applyDarkness(dt: number): void {
+    this.extras?.updateSmoke(this.time, this.camera.position);
     const target = this.extras?.darkness(this.camera.position) ?? 0;
     this.darkness += (target - this.darkness) * Math.min(1, dt * 5);
     const k = this.darkness;
@@ -1040,6 +1041,15 @@ export class GameRenderer {
     if (this.aimT === 0) this.scopeFov = 0;
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
+
+    // A match's dark zone hides who is inside it (and what they have thrown) from anyone outside:
+    // its cover only dims the room behind it (mapExtras), so they are taken out of the picture here.
+    const viewer = this.camera.position;
+    for (const c of this.chars.values()) {
+      const at = c.root.position;
+      if (c.root.visible && this.concealed({ x: at.x, y: at.y + 0.9, z: at.z }, viewer)) c.root.visible = false;
+    }
+    for (const m of this.projViews.values()) m.visible = !this.concealed(m.position, viewer);
 
     this.drawBeams(sim, localId, alpha, cam, spectate, orbit);
     this.applyDarkness(dt);
