@@ -127,14 +127,30 @@ const kindOf = (ed: MapEditor, label: string) => {
   check('a floor decoration blocks movement: the simulation gets a box for it', solids.length === ed.map.solids.length + 1 && extra.length === 1 && extra[0].type === 'box',
     `${solids.length} solids`);
   const d = PROPS.statue;
-  check('the box is as wide as the decoration and as tall as it is, standing on the floor',
-    !!extra[0] && extra[0].min.y === statue.pos.y && extra[0].max.y === statue.pos.y + d.height
-    && extra[0].min.x === statue.pos.x - d.half && extra[0].max.z === statue.pos.z + d.half);
+  const r = Math.max(...(extra[0]?.plan ?? []).map((q) => Math.hypot(q.x - statue.pos.x, q.z - statue.pos.z)));
+  check('the statue blocks a round footprint, as tall as it is, standing on the floor',
+    !!extra[0]?.plan && extra[0].plan.length >= 12 && Math.abs(r - 0.6) < 1e-9
+    && extra[0].min.y === statue.pos.y && extra[0].max.y === statue.pos.y + d.height, `radius ${r.toFixed(3)}`);
   const world = new World(solids, []);
-  const hit = world.traceRay({ x: 0, y: 1, z: 3 }, { x: 4, y: 1, z: 3 });
-  check('a player walking into the statue is stopped by it', hit.fraction < 1, `fraction ${hit.fraction.toFixed(3)}`);
+  // Walking along x at 0.55 m off the statue's middle: a round statue (radius 0.6) is only
+  // about 0.24 m wide there, so the walk stops near x 1.76 (fraction 0.44). A square
+  // footprint would stop it at x 1.4 (fraction 0.35).
+  const hit = world.traceRay({ x: 0, y: 1, z: 3.55 }, { x: 4, y: 1, z: 3.55 });
+  check('a player walking past a round statue is stopped at its curve, not its square corner', hit.fraction > 0.42 && hit.fraction < 0.47, `fraction ${hit.fraction.toFixed(3)}`);
+  const head = world.traceRay({ x: 0, y: 1, z: 3 }, { x: 4, y: 1, z: 3 });
+  check('a player walking straight into the statue is stopped by it', head.fraction < 0.36, `fraction ${head.fraction.toFixed(3)}`);
   const open = new World(ed.map.solids, []).traceRay({ x: 0, y: 1, z: 3 }, { x: 4, y: 1, z: 3 });
   check('without playSolids the same walk is not stopped (the floor is open)', open.fraction === 1);
+  // A bench is long along its own x: across the bench at yaw 0 it is 0.8 m wide; turned a
+  // quarter it lies along z, so a walk at z 3.6 that clears it at yaw 0 runs into its end.
+  const benchAt = (yaw: number) => {
+    const e = new MapEditor(MapEditor.blank('battle', 'T'));
+    kindOf(e, 'BENCH');
+    e.place({ point: { x: 2, y: 0, z: 3 }, normal: up, solid: 0, yaw });
+    return new World(playSolids(e.map), []).traceRay({ x: 0, y: 1, z: 3.6 }, { x: 4, y: 1, z: 3.6 }).fraction;
+  };
+  check('a bench lets you walk past its side when it is turned along the way', benchAt(0) === 1, `fraction ${benchAt(0).toFixed(3)}`);
+  check('the same bench turned a quarter turn is in the way, at its end', Math.abs(benchAt(Math.PI / 2) - 0.4) < 0.01, `fraction ${benchAt(Math.PI / 2).toFixed(3)}`);
   check('a decoration on a wall adds nothing: the wall it hangs on is already solid', (() => {
     const e = new MapEditor(MapEditor.blank('battle', 'T'));
     kindOf(e, 'PAINTING');

@@ -67,6 +67,19 @@ function makeBrush(s: Solid): Brush {
     { nx: 0, ny: 0, nz: 1, d: max.z },
     { nx: 0, ny: 0, nz: -1, d: -min.z },
   ];
+  if (s.plan) {
+    // A convex footprint: top and bottom, then one plane per edge. For a counter-clockwise
+    // edge from a to b the outside is (b.z - a.z, a.x - b.x) (the right-hand side as seen from above).
+    planes.length = 0;
+    planes.push({ nx: 0, ny: 1, nz: 0, d: max.y }, { nx: 0, ny: -1, nz: 0, d: -min.y });
+    const pl = s.plan;
+    for (let i = 0; i < pl.length; i++) {
+      const a = pl[i], b = pl[(i + 1) % pl.length];
+      const ex = b.x - a.x, ez = b.z - a.z, l = Math.hypot(ex, ez);
+      const nx = ez / l, nz = -ex / l;
+      planes.push({ nx, ny: 0, nz, d: nx * a.x + nz * a.z });
+    }
+  }
   if (s.type === 'ramp') {
     const H = max.y - min.y;
     let nx = 0, ny = 0, nz = 0, px = min.x, pz = min.z;

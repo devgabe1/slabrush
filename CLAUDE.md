@@ -159,8 +159,9 @@ such as images and audio.
   first person, and every pair carries a small piece in the player's colour named `'team'`. A new torso needs its arms.
 - **Parkour:** falls are deadly. Falling onto deadly ground kills; falls into the void return the player
   to their last checkpoint. Parkour has no rolling-head death camera (`chooseCamera` holds the view).
-- **Decorations.** Map-lab floor decorations block movement: `playSolids` (`src/sim/map.ts`) adds a box for each one
-  (`propBlocks` in `src/maps/props.ts`). Wall decorations and the rug never block. Decorations stay out of `map.solids`,
+- **Decorations.** Map-lab floor decorations block movement: `playSolids` (`src/sim/map.ts`) adds a box for each one,
+  shaped by `FOOTPRINT` in `src/maps/props.ts` (a circle or a rectangle, turned by yaw; boxes with a `plan` polygon in `World`).
+  Wall decorations and the rug never block. Decorations stay out of `map.solids`,
   so the map lab's blocks are unchanged. Every World and nav grid is built with `playSolids`, never `map.solids` directly.
 - **Team maps** are hand-built and mirror images across x = 0 (RED west, BLUE east). Build each half once with
   `Kit.half`; the weapon spots are fixed but their weapons roll from the match seed, and twin spots match.
