@@ -1,5 +1,5 @@
 import type { Vec3 } from '../core/vec';
-import { PROPS, propBlocks, type PropKind } from '../maps/props';
+import { footprintPlans, PROPS, propBlocks, type PropKind } from '../maps/props';
 import type { WeaponId } from '../config/weapons';
 
 // Data-only map description. The generator outputs exactly this structure
@@ -39,6 +39,11 @@ export interface Solid {
   surface?: Surface;
   push?: Vec3; // conveyor velocity (m/s)
   mover?: MoverDef; // moving platform / elevator / door
+  /**
+   * A box whose footprint is a convex polygon rather than a rectangle (round or turned
+   * decorations). Counter-clockwise seen from above; min and max still bound it.
+   */
+  plan?: { x: number; z: number }[];
 }
 
 /** Axis-aligned trigger volumes. */
@@ -158,9 +163,10 @@ export const ramp = (
 
 /**
  * What the simulation collides with: the map's solids, plus a box for each map-lab
- * decoration that stands on the floor (propBlocks). The box is a square as wide as the
- * decoration's catalogue half-width and as tall as it is, so a statue is a pillar you
- * walk round. Every World and nav grid is built from this, so host, clients and bots agree.
+ * decoration that stands on the floor (propBlocks). Each box has the footprint the
+ * decoration's FOOTPRINT gives (a circle for a statue, a long rectangle for a bench, turned
+ * by its yaw) and is as tall as the decoration. Every World and nav grid is built from
+ * this, so host, clients and bots agree.
  * Decorations are only added here, never to map.solids, so the map lab's blocks stay as made.
  */
 export function playSolids(map: MapDef): Solid[] {
@@ -168,8 +174,16 @@ export function playSolids(map: MapDef): Solid[] {
   const out = map.solids.slice();
   for (const p of map.props) {
     if (!propBlocks(p.kind)) continue;
-    const d = PROPS[p.kind];
-    out.push(box(p.pos.x - d.half, p.pos.y, p.pos.z - d.half, p.pos.x + d.half, p.pos.y + d.height, p.pos.z + d.half, 'concrete'));
+    const top = p.pos.y + PROPS[p.kind].height;
+    for (const plan of footprintPlans(p.kind, p.pos, p.yaw)) {
+      const xs = plan.map((q) => q.x), zs = plan.map((q) => q.z);
+      out.push({
+        type: 'box', mat: 'concrete',
+        min: { x: Math.min(...xs), y: p.pos.y, z: Math.min(...zs) },
+        max: { x: Math.max(...xs), y: top, z: Math.max(...zs) },
+        plan,
+      });
+    }
   }
   return out;
 }
