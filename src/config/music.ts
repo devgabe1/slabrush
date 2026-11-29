@@ -18,6 +18,9 @@ export const MUSIC = {
   fade: 1.4,
   /** Seconds a song takes to fade in. */
   fadeIn: 2.5,
+  /** Seconds the music takes to go quiet when the game's tab is hidden, and to come back when it is shown again. */
+  awayFade: 0.3,
+  backFade: 1.2,
   /**
    * Lowest guitar string of each tuning a song may use, as a MIDI note: drop D,
    * drop C#, drop C and a seven-string B. Low on purpose (keep it low-pitched).

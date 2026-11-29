@@ -73,6 +73,10 @@ export class Music {
   private nextAt = 0;
   private waitUntil = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** The game's tab is hidden (another tab, minimised): the music is held, see onVisibility. */
+  private away = false;
+  /** When it was hidden (audio clock seconds). */
+  private awayAt = 0;
   private plucks = new Map<string, { buf: AudioBuffer; rate: number }>();
   private noiseBuf!: AudioBuffer;
   private impulse!: AudioBuffer;
@@ -89,6 +93,41 @@ export class Music {
     this.level.gain.value = loudness(this.volume);
     this.out.connect(comp).connect(this.level).connect(ctx.destination);
     this.timer = setInterval(() => this.tick(), 50);
+    document.addEventListener('visibilitychange', () => this.onVisibility());
+    this.onVisibility();
+  }
+
+  /**
+   * Nobody wants the soundtrack from a tab they are not looking at. While the
+   * tab is hidden the music is muted and no bars are written; when it comes back
+   * the same song carries on from where it was (a bar or so later), fading in.
+   * Game sounds and voice chat are not affected: only the music.
+   */
+  private onVisibility(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.level) return;
+    const now = ctx.currentTime;
+    const hidden = document.hidden;
+    if (hidden === this.away) return;
+    this.away = hidden;
+    const g = this.level.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    if (hidden) {
+      g.setTargetAtTime(0, now, MUSIC.awayFade / 4);
+      this.awayAt = now;
+      return;
+    }
+    // Back: move the song's clock past the time spent away, so its bars and its
+    // elapsed time carry on from where it stopped instead of rushing to catch up.
+    const restart = now + 0.15;
+    if (this.song && this.nextAt < restart) {
+      const shift = restart - this.nextAt;
+      this.song.start += shift;
+      this.nextAt = restart;
+    }
+    this.waitUntil += now - this.awayAt;
+    g.setTargetAtTime(loudness(this.volume), now, MUSIC.backFade / 4);
   }
 
   private setup(ctx: BaseAudioContext): void {
@@ -122,7 +161,7 @@ export class Music {
   /** Music volume, 0..1 (already multiplied by the master volume). */
   setVolume(v: number): void {
     this.volume = v;
-    if (this.ctx && this.level) this.level.gain.setTargetAtTime(loudness(v), this.ctx.currentTime, 0.05);
+    if (this.ctx && this.level && !this.away) this.level.gain.setTargetAtTime(loudness(v), this.ctx.currentTime, 0.05);
   }
 
   /** Menu music, battle music, or none. A change fades the song out and starts one of the new kind. */
@@ -146,7 +185,7 @@ export class Music {
     const c = s.composer;
     return {
       id: s.id, mood: c.mood, root: c.root, mode: c.modeName, bpm: c.bpm, steps: c.steps,
-      length: c.length, elapsed: Math.max(0, Math.min(c.length, ctx.currentTime - s.start)),
+      length: c.length, elapsed: Math.max(0, Math.min(c.length, (this.away ? this.awayAt : ctx.currentTime) - s.start)), // (held while the tab is hidden)
     };
   }
 
@@ -198,12 +237,12 @@ export class Music {
     this.timer = null;
   }
 
-  /** Schedule bars a little ahead of the audio clock (further while the tab is hidden and timers are slow). */
+  /** Schedule bars a little ahead of the audio clock. Nothing while the tab is hidden (see onVisibility). */
   private tick(): void {
     const ctx = this.ctx as AudioContext | null;
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx || ctx.state !== 'running' || this.away) return;
     const now = ctx.currentTime;
-    const ahead = now + 0.3 + (document.hidden ? 1.6 : 0);
+    const ahead = now + 0.3;
     if (!this.song) {
       if (this.mood === 'off' || now < this.waitUntil) return;
       const ref = this.queued ?? this.newSong(this.mood);
