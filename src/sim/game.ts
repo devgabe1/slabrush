@@ -1,9 +1,11 @@
 import { AIM, BIKE, BROOM, DT, NET, PICKUP, PLAYER, TEAM, type Rules } from '../config/game';
 import { MOVE } from '../config/movement';
-import { SENTRY, THROW, WEAPONS, WEAPON_TIERS, type WeaponDef, type WeaponId } from '../config/weapons';
+import { SENTRY, THROW, TIER_WEIGHT, WEAPONS, WEAPON_TIERS, type WeaponDef, type WeaponId } from '../config/weapons';
 import { Rng } from '../core/rng';
 import { v3, vadd, vcopy, vcross, vdot, vlen, vma, vnorm, vscale, vset, vsub, type Vec3 } from '../core/vec';
 import type { BotLevel } from '../config/bots';
+import { BOSS, REVIVE, type BossId } from '../config/boss';
+import { bossCentre, bossParts, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
 import { botCanUse, botHurt, botThink, makeBrain } from './bot';
 import { navFor } from './nav';
 import { burning, playSolids, type BotKind, type MapDef } from './map';
@@ -32,6 +34,10 @@ export const FIRE_OWNER_GRACE = 0.75;
 /** What a 'random' weapon spot can fill with: the ordinary weapons of every tier. */
 const RANDOM_SPOT = WEAPON_TIERS.flat();
 const ENVIRONMENT: readonly KillCause[] = ['void', 'lava', 'crush', 'zone', 'fire'];
+/** The owner of a shot that came from the boss (caught by a REARVIEW, it homes back on the boss). */
+const BOSS_SHOT = -9;
+/** A legendary's weight in a map's weapon pool (MapDef.pool), against TIER_WEIGHT's 3, 2 and 1. */
+const POOL_LEGENDARY = 0.25;
 
 /**
  * Dual wielding: both slots hold one-handed weapons, so both are in the
@@ -117,6 +123,7 @@ interface Hit {
   normal: Vec3;
   hitWorld: boolean;
   turret?: Projectile; // a SENTRY gun was hit (only when the shot asks about them)
+  boss?: number; // BOSS rooms: the boss was hit; how many times the damage that part takes (BossPart.weak)
 }
 
 export function makePlayer(id: number, name: string, color: number, bot: BotKind | null = null): Player {
@@ -126,7 +133,7 @@ export function makePlayer(id: number, name: string, color: number, bot: BotKind
     grounded: false, groundNormal: v3(0, 1, 0), groundSurface: 'normal',
     crouched: false, sliding: false, wallRunning: false, wallRunT: 0, wallRunsLeft: MOVE.wallRunMax, wallRunCd: 0, slideBoostTimer: 0,
     wallJumpsLeft: MOVE.wallJumpMax, wallJumpTimer: 0, groundTime: 1, rooted: 0, launchTimer: 0, teleTimer: 0, landSpeed: 0, stun: 0, prevButtons: 0,
-    aiming: false, health: PLAYER.maxHealth, stillT: 0, alive: true, respawnTimer: 0,
+    aiming: false, health: PLAYER.maxHealth, stillT: 0, alive: true, respawnTimer: 0, downT: 0, reviveT: 0, reviveBy: -1, wind: { x: 0, z: 0 },
     bleed: 0, bleedStacks: 0, bleedBy: -1, bleedAcc: 0, soaked: 0, batted: 0, battedBy: -1, comboTarget: -1, comboCount: 0, comboTimer: 0,
     specialT: 0, specialCd: 0, specialDir: v3(0, 0, -1), specialPower: 0, broomT: 0, broomGlide: 0, bikeT: 0, tumbleT: 0, wheelie: false, kiCharge: 0, kiFireT: 0, kiPower: 0, kiDir: v3(0, 0, -1), mirrorT: 0, jetT: 0, jetDir: v3(0, 0, -1), jetSpeed: 0, shoutT: 0, shoutPower: 0, runawaySlot: -1, beamT: 0, beamHurt: false, beamAcc: 0, holding: -1, holdDist: 0, heldBy: -1, flungBy: -1, flungT: 0,
     weapons: [null, null], active: 0, cooldown: [0, 0], burstLeft: [0, 0], burstTimer: [0, 0], spin: 0, infiniteAmmo: false, nearPickup: -1, noclip: false,
@@ -162,6 +169,10 @@ export class GameSim {
   /** The same for the HECKLER (read by useShout). */
   private shoutWas = 0;
   private spawners: { timer: number; pickupId: number }[] = [];
+  /** BOSS rooms: the giant everyone is fighting (null in every other mode). */
+  boss: Boss | null = null;
+  /** BOSS rooms: tick until which each player's JETHAMMER cannot hit the boss again (one hit per pass). */
+  private bossJetUntil = new Map<number, number>();
 
   constructor(public map: MapDef, seed: number, public rules: Rules, startTick = 0) {
     this.tick = startTick;
@@ -250,6 +261,8 @@ export class GameSim {
     p.health = PLAYER.maxHealth;
     p.stillT = 0;
     p.alive = true;
+    p.downT = p.reviveT = 0;
+    p.reviveBy = -1;
     p.crouched = p.sliding = p.grounded = false;
     p.groundTime = 1;
     p.rooted = 0;
@@ -305,6 +318,12 @@ export class GameSim {
       return;
     }
     this.roundTime += DT;
+    // BOSS rooms: the wind on each player this tick (pmove blows them about with it).
+    for (const p of this.players) {
+      const w = this.boss ? bossWind(this.boss, p) : null;
+      p.wind.x = w?.x ?? 0;
+      p.wind.z = w?.z ?? 0;
+    }
     for (const p of this.players) {
       vset(p.prevPos, p.pos);
       if (!p.alive) {
@@ -325,6 +344,9 @@ export class GameSim {
         this.stepPlayer(p);
       }
     }
+    this.updateDowned();
+    if (this.boss) bossStep(this.boss, this.bossWorld);
+    if (this.boss) this.catchBossShots();
     this.updateHolds();
     this.updateMirrors();
     this.updateStatus();
@@ -377,20 +399,123 @@ export class GameSim {
     if (ev & MV_SLIDE) this.events.push({ t: 'slide', player: p.id, pos: vcopy(p.pos), speed });
     if (ev & MV_WALLRUN) this.events.push({ t: 'wallrun', player: p.id, pos: vcopy(p.pos), speed });
     if (ev & MV_LAND) this.events.push({ t: 'land', player: p.id, pos: vcopy(p.pos), speed: p.landSpeed });
-    if (p.pos.y < this.map.killY) { this.kill(p, -1, 'void'); return; }
+    if (p.pos.y < this.map.killY) {
+      // BOSS rooms: the void does not take you out of the fight; it puts you back, the worse for it.
+      if (this.rules.downed) { this.rescue(p); return; }
+      this.kill(p, -1, 'void');
+      return;
+    }
     // Standing still (no movement keys, not sliding about): the regeneration clock runs.
     const still = !p.cmd.moveF && !p.cmd.moveR && Math.hypot(p.vel.x, p.vel.z) < 0.5 && Math.abs(p.vel.y) < 0.5;
     p.stillT = still ? p.stillT + DT : 0;
+    if (p.downT > 0) {
+      // Knocked down: crawling (pmove), hands on the floor: no shooting, nothing picked up.
+      p.nearPickup = -1;
+      p.prevButtons = p.cmd.buttons;
+      return;
+    }
     this.updateWeapons(p);
-    this.updatePickupInteraction(p);
+    // Holding USE over a downed teammate is picking them up, not grabbing whatever lies there.
+    if (this.downedNear(p)) p.nearPickup = -1;
+    else this.updatePickupInteraction(p);
     p.prevButtons = p.cmd.buttons;
+  }
+
+  // ------------------------------------------------- knocked down (BOSS rooms)
+  /** What would have killed `v` knocks them down instead (Rules.downed). */
+  private knockDown(v: Player, by: number): void {
+    if (v.holding >= 0) this.letGo(v);
+    if (v.heldBy >= 0) {
+      const h = this.getPlayer(v.heldBy);
+      if (h) { h.holding = -1; h.beamAcc = 0; }
+      v.heldBy = -1;
+    }
+    if (v.broomT > 0) this.dropBroom(v, 'knock');
+    if (v.bikeT > 0) this.dropBike(v, 'knock');
+    clearStatus(v);
+    v.health = 0;
+    v.downT = REVIVE.bleedOut;
+    v.reviveT = 0;
+    v.reviveBy = -1;
+    v.burstLeft = [0, 0];
+    v.aiming = false;
+    this.events.push({ t: 'revive', kind: 'down', player: v.id, by, pos: vcopy(v.pos) });
+  }
+
+  /** Back on their feet: picked up by `by` (-1: the boss's next stage brought everyone back). */
+  private standUp(v: Player, by: number, health: number): void {
+    v.downT = v.reviveT = 0;
+    v.reviveBy = -1;
+    v.health = health;
+    v.stillT = 0;
+    this.events.push({ t: 'revive', kind: 'up', player: v.id, by, pos: vcopy(v.pos) });
+  }
+
+  /** BOSS rooms: fell into the void. Back on a spawn point (the safest), hurt by the fall (which can knock you down). */
+  private rescue(p: Player): void {
+    const sp = this.safeSpawn(p);
+    vset(p.pos, sp.pos);
+    p.pos.y += 0.02;
+    vset(p.prevPos, p.pos);
+    p.vel = v3();
+    if (p.broomT > 0) this.dropBroom(p, 'knock');
+    if (p.bikeT > 0) this.dropBike(p, 'knock');
+    this.events.push({ t: 'tele', player: p.id, pos: vcopy(p.pos), speed: 0 });
+    if (p.downT > 0) return; // (crawled off the edge: you just come back, still down)
+    this.applyDamage(p, BOSS.fallDamage, -1, 'void', false, vcopy(p.pos), v3());
+  }
+
+  /** A downed teammate within reach of `p`, if there is one (the nearest). */
+  private downedNear(p: Player): Player | undefined {
+    if (!this.rules.downed || !p.alive || p.downT > 0) return undefined;
+    let best: Player | undefined, bestD: number = REVIVE.reach;
+    for (const q of this.players) {
+      if (q === p || !q.alive || q.downT <= 0 || !allies(p, q)) continue;
+      const d = Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y, q.pos.z - p.pos.z);
+      if (d <= bestD) { bestD = d; best = q; }
+    }
+    return best;
+  }
+
+  /**
+   * Once per tick: each downed player is picked up by whoever holds USE beside them
+   * (REVIVE.time of it; let go and it starts over), or bleeds a little more; at zero, they are out.
+   */
+  private updateDowned(): void {
+    if (!this.rules.downed) return;
+    const helping = new Map<number, Player>();
+    for (const p of this.players) {
+      if (!(p.cmd.buttons & BTN.USE)) continue;
+      const q = this.downedNear(p);
+      if (q && !helping.has(q.id)) helping.set(q.id, p);
+    }
+    for (const p of this.players) {
+      if (!p.alive || p.downT <= 0) continue;
+      const by = helping.get(p.id);
+      if (by) {
+        p.reviveBy = by.id;
+        if ((p.reviveT += DT) >= REVIVE.time) this.standUp(p, by.id, REVIVE.health);
+        continue; // (the clock stops while someone is picking you up)
+      }
+      p.reviveT = 0;
+      p.reviveBy = -1;
+      if ((p.downT -= DT) <= 0) this.kill(p, -1, 'down');
+    }
+  }
+
+  /** The boss's next stage: everyone down gets up, and everyone out comes back. */
+  private reviveAll(): void {
+    for (const p of this.players) {
+      if (p.alive && p.downT > 0) this.standUp(p, -1, PLAYER.maxHealth);
+      else if (!p.alive) this.respawn(p);
+    }
   }
 
   // ------------------------------------------------------ melee status
   /** Once per tick: bleeding drains health (in half-second chunks), timers run down. */
   private updateStatus(): void {
     for (const p of this.players) {
-      if (!p.alive) continue;
+      if (!p.alive || p.downT > 0) continue;
       p.batted = Math.max(0, p.batted - DT);
       // Still for long enough: health slowly comes back.
       if (p.stillT > PLAYER.regenDelay && p.health < PLAYER.maxHealth) {
@@ -563,6 +688,10 @@ export class GameSim {
       v.stillT = 0;
       if (tickDamage) this.applyDamage(v, dps * 0.1, p.id, id, false, c, v3(), true);
     }
+    if (tickDamage) {
+      const hb = this.bossRay(from, p.kiDir, len, radius);
+      if (hb) this.hurtBoss(dps * 0.1, p.id, vma(from, p.kiDir, hb.t), hb.weak);
+    }
   }
 
   // ------------------------------------------------------------- REARVIEW
@@ -631,10 +760,10 @@ export class GameSim {
     let n = 0;
     for (const pr of list) {
       pr.frozenBy = -1;
-      pr.homeOn = pr.owner; // whoever fired it
+      pr.homeOn = pr.owner; // whoever fired it (BOSS_SHOT: the boss)
       pr.steer = 0;
-      const t = this.getPlayer(pr.owner);
-      const to = t?.alive ? vsub(this.homeTarget(t), pr.pos) : vscale(aim, 1);
+      const goal = this.homeGoal(pr.owner);
+      const to = goal ? vsub(goal, pr.pos) : vscale(aim, 1);
       const len = vlen(to);
       pr.vel = vscale(len > 0.01 ? vscale(to, 1 / len) : aim, cfg.homeSpeed);
       pr.owner = p.id;
@@ -650,6 +779,39 @@ export class GameSim {
     return v3(t.pos.x, t.pos.y + (t.crouched ? 0.6 : 1.0), t.pos.z);
   }
 
+  /** What a bounced-back shot chases: a player (by id), or the boss (BOSS_SHOT) at its chest. Null: nothing to chase. */
+  private homeGoal(id: number): Vec3 | null {
+    if (id === BOSS_SHOT) return this.boss && this.bossUp() ? bossCentre(this.boss) : null;
+    const t = this.getPlayer(id);
+    return t?.alive ? this.homeTarget(t) : null;
+  }
+
+  /**
+   * BOSS rooms: a REARVIEW's field catches what the boss has thrown or shot that is still in flight
+   * (a slab, a molten drop, a slag blob, a feather, a glob of water) as it catches a bullet: it stops
+   * dead on the glass, is gone from the boss's hazards (it hurts nobody now), and bounces back guided
+   * at the boss, carrying BOSS.reflect times the damage it would have done.
+   */
+  private catchBossShots(): void {
+    const b = this.boss!;
+    const cfg = WEAPONS.rearview.mirror!;
+    const fields = this.players.filter((q) => q.alive && q.mirrorT > 0);
+    if (!fields.length) return;
+    for (let i = b.hazards.length - 1; i >= 0; i--) {
+      const h = b.hazards[i];
+      const shot = bossShot(b, h);
+      if (!shot) continue;
+      for (const q of fields) {
+        const eye = eyePos(q), aim = aimDir(q.yaw, q.pitch), c = vma(eye, aim, cfg.distance);
+        if (vlen(vsub(shot.at, c)) > cfg.radius + shot.size) continue;
+        b.hazards.splice(i, 1);
+        const dir = vlen(shot.vel) > 0.1 ? vnorm(shot.vel) : vscale(aim, -1);
+        this.freeze(q, shot.at, dir, Math.max(12, vlen(shot.vel)), 'rearview', BOSS_SHOT, shot.damage * BOSS.reflect);
+        break;
+      }
+    }
+  }
+
   /**
    * A bounced-back shot chasing its target. Each tick it picks the direction
    * to head in: straight at them when nothing is in the way; otherwise the
@@ -662,9 +824,8 @@ export class GameSim {
     const cfg = WEAPONS.rearview.mirror!;
     const speed = vlen(pr.vel);
     let cur = speed > 1e-6 ? vscale(pr.vel, 1 / speed) : v3(0, 0, -1);
-    const t = pr.homeOn !== undefined && pr.homeOn >= 0 ? this.getPlayer(pr.homeOn) : undefined;
-    if (!t?.alive) { pr.homeOn = -1; return; } // nobody to chase: carry straight on
-    const goal = this.homeTarget(t);
+    const goal = pr.homeOn !== undefined && (pr.homeOn >= 0 || pr.homeOn === BOSS_SHOT) ? this.homeGoal(pr.homeOn) : null;
+    if (!goal) { pr.homeOn = -1; return; } // nobody to chase: carry straight on
     const to = vsub(goal, pr.pos);
     const dist = vlen(to);
     const want = vscale(to, 1 / Math.max(dist, 1e-6));
@@ -749,6 +910,13 @@ export class GameSim {
       const a = v3(from.x, from.y + 1, from.z), d = vsub(at, a), len = vlen(d);
       if (len < 1e-4) return;
       const h = this.hitscan(p.id, a, vscale(d, 1 / len), len + 0.9, 0.4, true);
+      if (h.boss !== undefined) {
+        // Into the boss: stabbed, and the dash ends against it.
+        this.hurtBoss(sp.damage, p.id, h.pos, h.boss);
+        p.specialT = 0;
+        p.vel.x *= 0.2; p.vel.z *= 0.2;
+        return;
+      }
       if (!h.victim) return;
       const v = h.victim;
       const facing = aimDir(v.yaw, 0), dir = vscale(d, 1 / len);
@@ -779,6 +947,8 @@ export class GameSim {
           v3(out.x * sp.push * (0.5 + f), sp.launch * (0.6 + 0.4 * f), out.z * sp.push * (0.5 + f)));
         v.stun = Math.max(v.stun, 0.6);
       }
+      const bd = this.bossNear(c);
+      if (bd < sp.radius) this.hurtBoss(sp.damage * (0.5 + 0.5 * (1 - bd / sp.radius)), p.id, c);
     } else if (sp.kind === 'splash' && ev & MV_SPECIAL) {
       // A wave: everyone in the cone is drenched, shoved and dazed.
       wear();
@@ -840,6 +1010,14 @@ export class GameSim {
           struck.add(v);
           this.events.push({ t: 'jet', kind: 'smash', player: p.id, pos: vcopy(h.pos) });
           this.applyDamage(v, v.health + 1000, p.id, id, false, h.pos, v3(dir.x * 25, 9, dir.z * 25));
+        }
+        // The boss is too big to flatten: a heavy blow, once per pass.
+        const hb = this.bossRay(a, dir, len + 0.6, 0.45);
+        if (hb && (this.bossJetUntil.get(p.id) ?? 0) <= this.tick) {
+          this.bossJetUntil.set(p.id, this.tick + Math.round(BOSS.jetEvery / DT));
+          const at = vma(a, dir, hb.t);
+          this.events.push({ t: 'jet', kind: 'smash', player: p.id, pos: vcopy(at) });
+          this.hurtBoss(BOSS.jetDamage, p.id, at, hb.weak);
         }
       }
     }
@@ -1205,6 +1383,14 @@ export class GameSim {
       this.events.push({ t: 'shouted', attacker: p.id, victim: v.id, power: k });
       this.applyDamage(v, cfg.dps * def.fireInterval * k, p.id, def.id, false, mid, push, true);
     }
+    // The boss feels it too (it is far too heavy to be shoved).
+    if (this.boss && this.bossUp()) {
+      const mid = bossCentre(this.boss);
+      const to = vsub(mid, eye), d = Math.max(0, vlen(to) - 3); // (its chest is a few metres deep)
+      if (d <= cfg.range && vdot(to, dir) / Math.max(1e-3, vlen(to)) >= cosCone) {
+        this.hurtBoss(cfg.dps * def.fireInterval * power * (1 - (d / cfg.range) * 0.7), p.id, mid);
+      }
+    }
   }
 
   /**
@@ -1264,6 +1450,8 @@ export class GameSim {
     // Pellets are summed per victim so a shotgun blast is one hit event.
     const tally = new Map<Player, { dmg: number; head: boolean; pos: Vec3 }>();
     const tanks = new Set<Player>(); // AFTERBURN carriers shot in the tank
+    // BOSS rooms: what this shot does to the boss, summed over its pellets (one hit, like a player's).
+    const onBoss = { dmg: 0, weak: false, pos: o };
     for (let i = 0; i < def.pellets; i++) {
       const spread = def.spread * (p.aiming ? AIM.spread : 1);
       let d = spread > 0 ? this.spreadDir(dir, spread) : dir;
@@ -1304,6 +1492,19 @@ export class GameSim {
           break;
         }
         if (h.turret) { this.hurtTurret(h.turret, def.damage * mult, h.pos); break; } // the shot stops at the sentry
+        if (h.boss !== undefined) {
+          // Into the boss: the round stops in its body (nothing pierces a giant).
+          let dmg = (def.gamble ? this.rng.range(def.gamble[0], def.gamble[1]) : def.damage) * mult * h.boss;
+          if (def.falloff) {
+            const [s0, e0, m0] = def.falloff;
+            dmg *= 1 - (1 - m0) * Math.min(1, Math.max(0, (h.t - s0) / (e0 - s0)));
+          }
+          onBoss.dmg += dmg;
+          onBoss.weak ||= h.boss > 1;
+          onBoss.pos = h.pos;
+          this.events.push({ t: 'impact', pos: h.pos, normal: vscale(d, -1) });
+          break;
+        }
         if (h.victim) break;
         if (!h.hitWorld) break;
         this.events.push({ t: 'impact', pos: h.pos, normal: h.normal });
@@ -1316,6 +1517,7 @@ export class GameSim {
       }
     }
 
+    if (onBoss.dmg > 0) this.hurtBoss(onBoss.dmg, p.id, onBoss.pos, 1, onBoss.weak);
     for (const [victim, t] of tally) {
       if (tanks.has(victim)) { this.blowTank(victim, p.id, t.pos); continue; }
       let dmg = t.dmg;
@@ -1382,6 +1584,88 @@ export class GameSim {
    * (cmd.viewTick) instead of where they are now: lag compensation.
    */
   /** Can a shot or blast from `shooter` hurt this SENTRY? Its owner's never do, and neither do a teammate's. */
+  // ------------------------------------------------------------------ boss
+  /** BOSS rooms: bring the boss in (host only), as strong as `players` on the team make it. */
+  startBoss(kind: BossId, pos: Vec3, yaw: number, players: number): Boss {
+    this.boss = makeBoss(kind, pos, yaw, players);
+    return this.boss;
+  }
+
+  /** What bossStep may touch: the players, the seeded randomness, the events, and a way to hurt someone. */
+  private get bossWorld(): BossWorld {
+    return {
+      players: this.players, rng: this.rng, events: this.events,
+      hurt: (p, dmg, at, push) => this.applyDamage(p, dmg, -1, 'boss', false, at, push),
+      ground: (x, z) => {
+        const tr = this.world.traceRay(v3(x, 30, z), v3(x, -30, z));
+        return tr.fraction < 1 ? tr.end.y : this.map.killY;
+      },
+    };
+  }
+
+  /** Is the boss there to be hit? */
+  private bossUp(): boolean {
+    return !!this.boss && this.boss.hp > 0 && !this.boss.hidden; // (a swimmer under water cannot be hit)
+  }
+
+  /**
+   * Where along a ray (within `max`) does it first hit the boss's body, and how
+   * many times the damage does that part take? `pad` fattens every part (melee
+   * reach, a beam's width). null = it misses (or there is no boss).
+   */
+  private bossRay(o: Vec3, d: Vec3, max: number, pad = 0): { t: number; weak: number } | null {
+    if (!this.bossUp()) return null;
+    let best: { t: number; weak: number } | null = null;
+    // In its own frame, where every part is its true size (a turn keeps distances as they are).
+    const lo = toBossFrame(this.boss!, o), ld = toBossFrame(this.boss!, d, true);
+    for (const b of bossParts(this.boss!)) {
+      const t = rayBox(lo, ld, b.min.x - pad, b.min.y - pad, b.min.z - pad, b.max.x + pad, b.max.y + pad, b.max.z + pad, best ? best.t : max);
+      if (t >= 0 && (!best || t < best.t || (t === best.t && b.weak > best.weak))) best = { t, weak: b.weak };
+    }
+    return best;
+  }
+
+  /** Distance from a point to the nearest part of the boss's body (Infinity: no boss). For blasts, clouds and traps. */
+  private bossNear(at: Vec3): number {
+    if (!this.bossUp()) return Infinity;
+    let best = Infinity;
+    at = toBossFrame(this.boss!, at);
+    for (const b of bossParts(this.boss!)) {
+      const qx = Math.max(b.min.x, Math.min(at.x, b.max.x));
+      const qy = Math.max(b.min.y, Math.min(at.y, b.max.y));
+      const qz = Math.max(b.min.z, Math.min(at.z, b.max.z));
+      best = Math.min(best, Math.hypot(at.x - qx, at.y - qy, at.z - qz));
+    }
+    return best;
+  }
+
+  /**
+   * The boss takes `dmg` times `mult` (a weak spot's multiplier). Bots hit it as
+   * hard as their skill says, as they would a player. Crossing a stage's line
+   * starts that stage; at zero it is beaten.
+   */
+  private hurtBoss(dmg: number, attacker: number, at: Vec3, mult = 1, weak = mult > 1): void {
+    const b = this.boss;
+    if (!b || b.hp <= 0 || dmg <= 0) return;
+    const by = this.getPlayer(attacker);
+    if (by?.brain) dmg *= by.brain.skill.dealt;
+    dmg = Math.round(dmg * mult);
+    if (dmg <= 0) return;
+    b.hp = Math.max(0, b.hp - dmg);
+    this.events.push({ t: 'bosshit', attacker, damage: dmg, pos: vcopy(at), weak });
+    const stage = bossStage(b);
+    if (stage > b.stage && b.hp > 0) {
+      b.stage = stage;
+      this.events.push({ t: 'boss', kind: 'stage', pos: bossCentre(b), stage });
+      if (this.rules.downed) this.reviveAll(); // a new stage: the team is whole again
+    }
+    if (b.hp <= 0) {
+      b.attack = 'down';
+      b.attackT = 0;
+      this.events.push({ t: 'boss', kind: 'down', pos: bossCentre(b) });
+    }
+  }
+
   private turretFoe(shooter: number, q: Projectile): boolean {
     if (q.hp === undefined || q.hp <= 0 || !q.stuck || q.owner === shooter) return false;
     const owner = this.getPlayer(q.owner);
@@ -1422,6 +1706,10 @@ export class GameSim {
       else if (tb >= 0) t = tb;
       if (t >= 0 && t < best) { best = t; victim = p; head = isHead; }
     }
+    // BOSS rooms: the boss's body is in the way of every shot (it is everyone's enemy).
+    let boss: number | undefined;
+    const bh = this.bossRay(o, d, best, pad);
+    if (bh && bh.t < best) { best = bh.t; boss = bh.weak; victim = null; head = false; }
     // SENTRY guns stand in the way of a shot too, and can be shot down.
     let turret: Projectile | undefined;
     if (turrets) {
@@ -1429,7 +1717,7 @@ export class GameSim {
         if (!this.turretFoe(shooter, q)) continue;
         const r = SENTRY.radius + pad;
         const t = rayBox(o, d, q.pos.x - r, q.pos.y, q.pos.z - r, q.pos.x + r, q.pos.y + SENTRY.height, q.pos.z + r, best);
-        if (t >= 0 && t < best) { best = t; turret = q; victim = null; head = false; }
+        if (t >= 0 && t < best) { best = t; turret = q; victim = null; head = false; boss = undefined; }
       }
     }
     // REARVIEW fields in the way stop the shot before anything behind them.
@@ -1438,12 +1726,12 @@ export class GameSim {
       for (const q of this.players) {
         if (q.id === shooter || q.mirrorT <= 0 || !q.alive || this.friendly(shooter, q)) continue;
         const t = this.throughField(q, o, d, best);
-        if (t >= 0) { best = t; mirror = q; victim = null; head = false; }
+        if (t >= 0) { best = t; mirror = q; victim = null; head = false; boss = undefined; }
       }
     }
     return {
-      t: best, pos: vma(o, d, best), victim, head, normal: tr.normal, hitWorld: !victim && !mirror && !turret && tr.fraction < 1,
-      ...(mirror ? { mirror } : {}), ...(turret ? { turret } : {}),
+      t: best, pos: vma(o, d, best), victim, head, normal: tr.normal, hitWorld: !victim && !mirror && !turret && boss === undefined && tr.fraction < 1,
+      ...(mirror ? { mirror } : {}), ...(turret ? { turret } : {}), ...(boss !== undefined ? { boss } : {}),
     };
   }
 
@@ -1465,6 +1753,7 @@ export class GameSim {
     v: Player, dmg: number, attacker: number, cause: KillCause, head: boolean, pos: Vec3, impulse: Vec3, dot = false,
   ): void {
     if (!v.alive || this.friendly(attacker, v)) return; // no friendly fire: whatever slipped past the checks below
+    if (v.downT > 0) return; // knocked down (BOSS rooms): nothing more can hurt you
     // FISTS guard: what comes from the front (the side the hit lands on) is mostly blocked.
     const guard = specialIn(v);
     if (guard?.kind === 'guard' && v.specialT > 0 && !dot) {
@@ -1491,9 +1780,11 @@ export class GameSim {
     v.health -= dmg;
     if (dmg > 0) v.stillT = 0; // hurt: the wait for regeneration starts over
     v.vel.x += impulse.x; v.vel.y += impulse.y; v.vel.z += impulse.z;
-    const killed = v.health <= 0;
+    const down = v.health <= 0 && !!this.rules.downed; // BOSS rooms: knocked down, not killed
+    const killed = v.health <= 0 && !down;
     this.events.push({ t: 'hit', attacker, victim: v.id, damage: dmg, head, pos, killed, cause, ...(dot ? { dot } : {}) });
-    if (killed) this.kill(v, attacker, cause);
+    if (down) this.knockDown(v, attacker);
+    else if (killed) this.kill(v, attacker, cause);
   }
 
   /** PARKOUR: landed far below the course: you die there (remains and all). */
@@ -1516,6 +1807,8 @@ export class GameSim {
     }
     v.alive = false;
     v.health = 0;
+    v.downT = v.reviveT = 0;
+    v.reviveBy = -1;
     v.deaths++;
     v.burstLeft = [0, 0];
     // SKYSWEEPER: the broom falls where they were (the void and lava keep it).
@@ -1581,6 +1874,9 @@ export class GameSim {
         const d = Math.hypot(pos.x - q.pos.x, pos.y - (q.pos.y + SENTRY.height / 2), pos.z - q.pos.z);
         if (d < pr.splashRadius) this.hurtTurret(q, pr.splashDamage * (1 - d / pr.splashRadius), pos);
       }
+      // So does the boss: measured to the nearest block of its body.
+      const bd = this.bossNear(pos);
+      if (bd < pr.splashRadius) this.hurtBoss(pr.splashDamage * (1 - bd / pr.splashRadius), owner, pos);
     }
   }
 
@@ -1627,7 +1923,17 @@ export class GameSim {
         if (step > 1e-7) {
           const dir = vscale(pr.vel, DT / step);
           const h = this.hitscan(pr.owner, pr.pos, dir, step, 0.12);
-          if (h.victim && cfg.stickPlayers) {
+          if (h.boss !== undefined && cfg.contact && !cfg.stickPlayers) {
+            // Into the boss: a bolt hurts it where it lands, a rocket goes off against it.
+            const dmg = pr.damage ?? def.damage;
+            if (dmg) this.hurtBoss(dmg, pr.owner, h.pos, h.boss);
+            vset(pr.pos, vma(h.pos, dir, -0.1));
+            boom = true;
+          } else if (h.boss !== undefined) {
+            // Bounces off its body and drops (a grenade, a hot potato: it cannot carry one).
+            vset(pr.pos, vma(h.pos, dir, -0.1));
+            pr.vel = v3(-pr.vel.x * 0.25, Math.min(pr.vel.y, 0) * 0.25, -pr.vel.z * 0.25);
+          } else if (h.victim && cfg.stickPlayers) {
             pr.attached = h.victim.id;
             pr.arm = 0.6;
             this.events.push({ t: 'thud', pos: vcopy(h.pos) });
@@ -1673,10 +1979,22 @@ export class GameSim {
             let target: Player | null = null;
             let best = trap.radius;
             for (const p of this.players) {
-              if (!p.alive || p.id === pr.owner) continue;
+              if (!p.alive || p.id === pr.owner || this.friendly(pr.owner, p)) continue; // (its owner's teammates are safe)
               const c = v3(p.pos.x, p.pos.y + (p.crouched ? 0.6 : 1), p.pos.z);
               const d = Math.hypot(c.x - eye.x, c.y - eye.y, c.z - eye.z);
               if (d < best && this.world.traceRay(eye, c).fraction > 0.98) { best = d; target = p; }
+            }
+            // BOSS rooms: the boss, if it is nearer than anyone else it could shoot.
+            if (this.boss && this.bossUp()) {
+              const c = bossCentre(this.boss), to = vsub(c, eye), d = vlen(to);
+              const hb = d > 1e-3 ? this.bossRay(eye, vscale(to, 1 / d), d) : null;
+              if (hb && hb.t < best && this.world.traceRay(eye, vma(eye, to, hb.t / d)).fraction > 0.98) {
+                const at = vma(eye, to, hb.t / d);
+                this.events.push({ t: 'fire', player: -1, weapon: def.id, origin: eye, dir: vscale(to, 1 / d), hand: -1 });
+                this.events.push({ t: 'tracer', player: -1, weapon: def.id, from: eye, to: at, hand: -1 });
+                this.hurtBoss(trap.damage, pr.owner, at, hb.weak);
+                target = null;
+              }
             }
             if (target) {
               const c = v3(target.pos.x, target.pos.y + (target.crouched ? 0.6 : 1), target.pos.z);
@@ -1697,6 +2015,7 @@ export class GameSim {
               if (Math.hypot(p.pos.x - pr.pos.x, p.pos.z - pr.pos.z) > trap.radius || p.pos.y > pr.pos.y + 1.5 || p.pos.y < pr.pos.y - 1) continue;
               this.applyDamage(p, trap.damage, pr.owner, def.id, false, v3(p.pos.x, p.pos.y + 0.4, p.pos.z), v3(), true);
             }
+            if (this.bossNear(pr.pos) < trap.radius) this.hurtBoss(trap.damage, pr.owner, vcopy(pr.pos)); // a boss standing in the fire burns too
           }
         } else if (pr.gen === 2) {
           // An open gas canister: everyone inside the cloud chokes, owner included.
@@ -1709,6 +2028,7 @@ export class GameSim {
                 this.applyDamage(p, trap.damage, pr.owner, def.id, false, c, v3());
               }
             }
+            if (this.bossNear(pr.pos) < (trap.area ?? 4)) this.hurtBoss(trap.damage, pr.owner, vcopy(pr.pos)); // the boss breathes too
           }
         } else {
           // Waiting for a foot. Distance is measured to the nearest point of the player's body.
@@ -1720,6 +2040,14 @@ export class GameSim {
             const qy = Math.max(p.pos.y, Math.min(pr.pos.y, p.pos.y + h));
             const qz = Math.max(p.pos.z - PLAYER.radius, Math.min(pr.pos.z, p.pos.z + PLAYER.radius));
             if (Math.hypot(pr.pos.x - qx, pr.pos.y - qy, pr.pos.z - qz) < trap.radius) { victim = p; break; }
+          }
+          if (!victim && this.bossNear(pr.pos) < trap.radius) {
+            // The boss stepped on it: a snap bites (it is far too big to hold or launch), a canister opens.
+            this.events.push({ t: 'trap', weapon: def.id, victim: -1, pos: vcopy(pr.pos) });
+            if (trap.type === 'gas') { pr.gen = 2; pr.life = trap.duration ?? 6; pr.timer = 0; continue; }
+            if (trap.type === 'snap' && trap.damage) this.hurtBoss(trap.damage, pr.owner, vcopy(pr.pos));
+            this.projectiles.splice(i, 1);
+            continue;
           }
           if (victim) {
             this.events.push({ t: 'trap', weapon: def.id, victim: victim.id, pos: vcopy(pr.pos) });
@@ -1753,6 +2081,7 @@ export class GameSim {
             break;
           }
         }
+        if (!boom && this.bossNear(pr.pos) < cfg.proximity) boom = true; // the boss sets it off too
       }
 
       if (boom) {
@@ -1786,11 +2115,19 @@ export class GameSim {
 
   private spawnFromSpawner(i: number): void {
     const s = this.map.pickups[i];
-    const type = s.weapon === 'random' ? RANDOM_SPOT[Math.floor(this.rng.next() * RANDOM_SPOT.length)] : s.weapon;
+    const type = s.weapon !== 'random' ? s.weapon : this.map.pool ? this.rollPool(this.map.pool) : RANDOM_SPOT[Math.floor(this.rng.next() * RANDOM_SPOT.length)];
     const pk = this.spawnPickup({ type, ammo: WEAPONS[type].ammo }, s.pos, v3(), -1, false);
     pk.resting = true;
     pk.spawner = i;
     this.spawners[i].pickupId = pk.id;
+  }
+
+  /** A weapon from a map's pool, by tier weight (TIER_WEIGHT); legendaries at POOL_LEGENDARY each. */
+  private rollPool(pool: WeaponId[]): WeaponId {
+    const weight = (w: WeaponId) => (WEAPONS[w].category === 'legendary' ? POOL_LEGENDARY : TIER_WEIGHT[WEAPONS[w].tier] ?? 1);
+    let r = this.rng.next() * pool.reduce((sum, w) => sum + weight(w), 0);
+    for (const w of pool) if ((r -= weight(w)) < 0) return w;
+    return pool[pool.length - 1];
   }
 
   private updatePickups(): void {
@@ -1818,6 +2155,13 @@ export class GameSim {
         const d = vsub(next, pk.pos);
         const len = vlen(d);
         const h = len > 1e-6 ? this.hitscan(pk.owner, pk.pos, vscale(d, 1 / len), len, 0.2) : null;
+        if (h?.boss !== undefined) {
+          // A gun thrown at the boss: it hurts, then drops.
+          this.hurtBoss(WEAPONS[pk.weapon.type].throwDamage, pk.owner, h.pos, h.boss);
+          pk.lethal = false;
+          pk.vel = v3(-pk.vel.x * 0.15, 3, -pk.vel.z * 0.15);
+          continue;
+        }
         if (h?.victim) {
           const def = WEAPONS[pk.weapon.type];
           const push = vscale(vnorm(v3(pk.vel.x, 0, pk.vel.z)), THROW.knockback);

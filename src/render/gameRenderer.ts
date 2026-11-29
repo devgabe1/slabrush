@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BossView } from './bossModel';
 import type { Vec3 } from '../core/vec';
 import { AIM, BIKE, PLAYER } from '../config/game';
 import { AURA, SENTRY, WEAPONS, rarity, type WeaponId } from '../config/weapons';
@@ -126,6 +127,9 @@ export class GameRenderer {
     new THREE.CylinderGeometry(1, 1, 60, 48, 1, true),
     new THREE.MeshBasicMaterial({ color: 0xff3a1e, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false, fog: false }),
   );
+
+  /** BOSS rooms: the boss, drawn (null when there is none). */
+  private bossView: BossView | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -361,6 +365,33 @@ export class GameRenderer {
     this.projViews.clear();
     this.fx.clear();
     this.zoneMesh.visible = false;
+    this.dropBoss();
+  }
+
+  private dropBoss(): void {
+    if (!this.bossView) return;
+    this.scene.remove(this.bossView.group, this.bossView.world);
+    this.bossView.dispose();
+    this.bossView = null;
+  }
+
+  /** BOSS rooms: draw the boss as the view has it (made on first sight, gone when it is). */
+  private drawBoss(sim: SimView, dt: number): void {
+    const b = sim.boss;
+    if (!b || (this.bossView && this.bossView.kind !== b.kind)) this.dropBoss();
+    if (!b) return;
+    if (!this.bossView) {
+      this.bossView = new BossView(b.kind);
+      this.scene.add(this.bossView.group, this.bossView.world);
+    }
+    // (the nearest player on their feet: who its eyes follow)
+    let look: Vec3 | undefined, best = Infinity;
+    for (const p of sim.players) {
+      if (!p.alive || p.downT > 0) continue;
+      const d = Math.hypot(p.pos.x - b.pos.x, p.pos.z - b.pos.z);
+      if (d < best) { best = d; look = p.pos; }
+    }
+    this.bossView.update(b, this.time, dt, look);
   }
 
   /** Put this player's weapons (and arms) in the first-person hands. */
@@ -662,6 +693,7 @@ export class GameRenderer {
       this.zoneMesh.scale.set(sim.zone.radius, 1, sim.zone.radius);
       (this.zoneMesh.material as THREE.MeshBasicMaterial).opacity = 0.2 + Math.sin(this.time * 4) * 0.06;
     }
+    this.drawBoss(sim, dt);
     const me = sim.getPlayer(localId);
     const target = cam.mode === 'first' ? undefined : sim.getPlayer(cam.target);
     const orbit = cam.mode === 'orbit' && !!target;
@@ -689,7 +721,8 @@ export class GameRenderer {
       if (p.tumbleT > 0 && p.alive) { if (!this.tumbles.has(p.id)) this.tumbles.set(p.id, this.time); }
       else this.tumbles.delete(p.id);
       const tStart = this.tumbles.get(p.id);
-      const ta = tStart === undefined ? 0 : GameRenderer.tumbleAngle(this.time - tStart);
+      // Knocked down (BOSS rooms): lying on their back, as a tumble ends.
+      const ta = p.downT > 0 ? Math.PI / 2 : tStart === undefined ? 0 : GameRenderer.tumbleAngle(this.time - tStart);
       c.root.rotation.order = 'YXZ';
       c.root.rotation.x = ta;
       if (ta) {

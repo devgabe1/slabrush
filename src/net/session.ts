@@ -9,6 +9,7 @@ import { WEAPONS } from '../config/weapons';
 import type { MapDef, Solid } from '../sim/map';
 import type { MatchState, RosterPlayer } from '../sim/match';
 import { BTN, type InputCmd, type Pickup, type Player, type Projectile, type SimEvent, type Zone } from '../sim/types';
+import type { Boss } from '../sim/boss';
 import type { VoiceLink } from './protocol';
 import { t, tName } from '../core/i18n';
 
@@ -18,6 +19,8 @@ export interface SimView {
   pickups: Pickup[];
   projectiles: Projectile[];
   zone: Zone | null;
+  /** BOSS rooms: the boss (null in every other mode). */
+  boss: Boss | null;
   /** tick the moving brushes are at */
   worldTick: number;
   getPlayer(id: number): Player | undefined;

@@ -1,3 +1,4 @@
+import { BOSSES, BOSS_IDS, cleanBossPick, type BossId } from '../config/boss';
 import { BOT_LEVELS, BOT_LEVEL_NAMES, type BotLevel } from '../config/bots';
 import { PLAYER, TEAM } from '../config/game';
 import type { Icon, InvEntry } from '../maps/editor';
@@ -599,9 +600,10 @@ export class Menus {
     return `<div class="panel wide create">
       <h2>${t('CREATE ROOM')}</h2>
       <h3>${t('GAME MODE')}</h3>
-      <div class="modes three">
+      <div class="modes four">
         ${mode('battle', t('BATTLE'), t('last one standing takes the slab'))}
         ${mode('team', t('TEAM'), t('red against blue, first to {n} kills', { n: TEAM.killsToWin }))}
+        ${mode('boss', t('BOSS'), t('everyone together against a giant'))}
         ${mode('parkour', t('PARKOUR'), t('race the obstacle courses'))}
       </div>
       ${m === 'parkour' ? `<h3>${t('COURSE')}</h3>
@@ -638,8 +640,8 @@ export class Menus {
     const botUi = l.mode === 'parkour' ? '' : `
       <label class="row"><span>${t('Bots')}</span><select data-lobby="bots">${Array.from({ length: l.maxPlayers - humans + 1 }, (_, n) =>
         `<option value="${n}" ${n === bots ? 'selected' : ''}>${n === 0 ? t('None') : n}</option>`).join('')}</select></label>
-      <label class="row"><span>${t('Bot difficulty')}</span><select data-lobby="botlevel">${BOT_LEVELS.map((v) =>
-        `<option value="${v}" ${v === l.botLevel ? 'selected' : ''}>${t(BOT_LEVEL_NAMES[v])}</option>`).join('')}</select></label>`;
+      ${l.mode === 'boss' ? '' : `<label class="row"><span>${t('Bot difficulty')}</span><select data-lobby="botlevel">${BOT_LEVELS.map((v) =>
+        `<option value="${v}" ${v === l.botLevel ? 'selected' : ''}>${t(BOT_LEVEL_NAMES[v])}</option>`).join('')}</select></label>`}`; // (BOSS rooms: no choice, see BOTS.bossLevel)
     for (let i = l.players.length; i < l.maxPlayers; i++) rows.push(`<li class="open"><i></i>${t('open slot')}</li>`);
     // TEAM: the two sides side by side, each with a button to move over to it (bots even them up).
     const me = l.players.find((p) => p.id === l.localId);
@@ -661,7 +663,10 @@ export class Menus {
       <label class="row"><span>${t('Mode')}</span><select data-lobby="mode">
         <option value="battle" ${l.mode === 'battle' ? 'selected' : ''}>${t('Battle: last one standing')}</option>
         <option value="team" ${l.mode === 'team' ? 'selected' : ''}>${t('Team: red against blue')}</option>
+        <option value="boss" ${l.mode === 'boss' ? 'selected' : ''}>${t('Boss: everyone against a giant')}</option>
         <option value="parkour" ${l.mode === 'parkour' ? 'selected' : ''}>${t('Parkour: race the courses')}</option></select></label>
+      ${l.mode === 'boss' ? `<label class="row"><span>${t('Boss')}</span><select data-lobby="course">
+        ${[...BOSS_IDS, 'gauntlet' as const].map((id) => `<option value="${id}" ${cleanBossPick(l.course) === id ? 'selected' : ''}>${id === 'gauntlet' ? t('Gauntlet: every boss in turn') : esc(t(BOSSES[id].name))}</option>`).join('')}</select></label>` : ''}
       ${l.mode === 'parkour' ? `<label class="row"><span>${t('Course')}</span><select data-lobby="course">
         ${COURSES.map((c) => `<option value="${c.id}" ${l.course === c.id ? 'selected' : ''}>${esc(t(c.name))} (${t(c.difficulty).toLowerCase()})</option>`).join('')}</select></label>` : ''}
       <label class="row"><span>${t('Max players')}</span><select data-lobby="max">${[2, 3, 4, 5, 6]
@@ -675,6 +680,7 @@ export class Menus {
       <p class="note voicestat" data-voice></p>
       ${l.mode === 'parkour' ? `<div class="ccards lobbycourse">${this.courseCard(l.course, 'disabled', true, false)}</div>`
         : l.mode === 'team' ? `<p class="note">${t('The first team to {n} kills wins ({m} minutes at most). Respawns on, no friendly fire.', { n: TEAM.killsToWin, m: TEAM.timeLimit / 60 })}</p>`
+        : l.mode === 'boss' ? `<p class="note">${t('Everyone on one side against {boss}. The more of you there are, the tougher it gets. Fall, and a teammate can pick you up.', { boss: cleanBossPick(l.course) === 'gauntlet' ? t('every boss in turn') : t(BOSSES[cleanBossPick(l.course) as BossId].name) })}</p>`
         : `<p class="note">${t('First to take 6 maps wins. A map is taken by winning 2 rounds on it. No respawns.')}</p>`}
       ${l.isHost ? hostUi : `<p class="note wait">${t('Waiting for the host to start…')}</p>`}
       <div class="rowbtn"><button data-act="settings">${t('SETTINGS')}</button>
@@ -934,14 +940,16 @@ export class Menus {
     const rows = shown.map((r) => {
       const full = r.players >= r.max, open = !full; // a match in progress can be joined too: you play from the next round
       const status = full ? t('full') : r.phase === 'playing' ? t('in progress · join') : t('open');
-      const course = r.mode === 'parkour' ? (r.course === 'all' ? t('all {n} courses', { n: COURSES.length }) : t(COURSES.find((c) => c.id === r.course)?.name ?? '').toLowerCase()) : '';
+      const pick = r.mode === 'boss' ? cleanBossPick(r.course) : undefined;
+      const course = r.mode === 'parkour' ? (r.course === 'all' ? t('all {n} courses', { n: COURSES.length }) : t(COURSES.find((c) => c.id === r.course)?.name ?? '').toLowerCase())
+        : pick ? (pick === 'gauntlet' ? t('every boss in turn') : t(BOSSES[pick].name).toLowerCase()) : '';
       return `<button class="room" data-room="${esc(r.code)}" ${open ? '' : 'disabled'}>
-        <b>${esc(r.host)}</b><em class="rmode ${r.mode}">${r.mode === 'parkour' ? t('PARKOUR') : r.mode === 'team' ? t('TEAM') : t('BATTLE')}${course ? ` · ${esc(course)}` : ''}</em><span>${r.players}/${r.max}</span><small class="${open ? 'open' : ''}">${status}</small><code>${esc(r.code)}</code></button>`;
+        <b>${esc(r.host)}</b><em class="rmode ${r.mode}">${r.mode === 'parkour' ? t('PARKOUR') : r.mode === 'team' ? t('TEAM') : r.mode === 'boss' ? t('BOSS') : t('BATTLE')}${course ? ` · ${esc(course)}` : ''}</em><span>${r.players}/${r.max}</span><small class="${open ? 'open' : ''}">${status}</small><code>${esc(r.code)}</code></button>`;
     });
     const none = !this.rooms ? t('Looking for public rooms… (a room code always gets you in)') : f === 'all' ? t('No public rooms right now. When someone creates one, it shows up here. Private rooms are joined with their code.')
-      : f === 'parkour' ? t('No public parkour rooms right now.') : f === 'team' ? t('No public team rooms right now.') : t('No public battle rooms right now.');
+      : f === 'parkour' ? t('No public parkour rooms right now.') : f === 'team' ? t('No public team rooms right now.') : f === 'boss' ? t('No public boss rooms right now.') : t('No public battle rooms right now.');
     return `<h3>${t('PUBLIC ROOMS')}</h3>
-      <div class="tabs filter">${tab('all', t('ALL'))}${tab('battle', t('BATTLE'))}${tab('team', t('TEAM'))}${tab('parkour', t('PARKOUR'))}</div>
+      <div class="tabs filter">${tab('all', t('ALL'))}${tab('battle', t('BATTLE'))}${tab('team', t('TEAM'))}${tab('boss', t('BOSS'))}${tab('parkour', t('PARKOUR'))}</div>
       ${rows.length ? rows.join('') : `<p class="note">${none}</p>`}`;
   }
 
@@ -1133,7 +1141,7 @@ export class Menus {
     if (t0.dataset.lobby === 'mode' || t0.dataset.lobby === 'course') {
       const mode = (this.root.querySelector('[data-lobby=mode]') as HTMLSelectElement).value as GameMode;
       let course = (this.root.querySelector('[data-lobby=course]') as HTMLSelectElement | null)?.value ?? this.lobby?.course ?? COURSES[0].id;
-      if (course === 'all') course = COURSES[0].id; // (rooms race one course at a time)
+      if (course === 'all' && mode !== 'boss') course = COURSES[0].id; // (rooms race one course at a time)
       this.cb.onMode(mode, course);
       return;
     }
@@ -1143,7 +1151,7 @@ export class Menus {
     }
     if (t0.dataset.lobby === 'bots' || t0.dataset.lobby === 'botlevel') {
       const count = Number((this.root.querySelector('[data-lobby=bots]') as HTMLSelectElement).value);
-      const level = (this.root.querySelector('[data-lobby=botlevel]') as HTMLSelectElement).value as BotLevel;
+      const level = ((this.root.querySelector('[data-lobby=botlevel]') as HTMLSelectElement | null)?.value ?? this.lobby?.botLevel ?? 'medium') as BotLevel;
       this.cb.onBots(count, level);
       return;
     }

@@ -1,4 +1,6 @@
+import type { BossId } from '../config/boss';
 import type { WeaponId } from '../config/weapons';
+import type { BossAttack, HazardKind } from '../sim/boss';
 import type { GameMode, MatchState, RosterPlayer } from '../sim/match';
 import type { InputCmd, SimEvent } from '../sim/types';
 
@@ -23,6 +25,7 @@ export interface SnapPlayer {
   h: number; // health, rounded (proximity voice gets thinner as it drops)
   g?: number; // MONOLOGUE: id of the player held in their beam (absent = nobody)
   k?: number; // KI BLAST: 0..1 how far charged, or 1 + power while the beam is out (absent = neither)
+  r?: number; // BOSS rooms, knocked down: 0..1 how far a teammate has got picking them up (absent = nobody is)
 }
 
 export interface SnapPickup {
@@ -74,6 +77,35 @@ export interface SnapMe {
   bk?: number; // SLABRIDER: seconds of fuel left (absent = not riding)
   jd?: [number, number, number]; // its line
   js?: number; // its speed
+  dn?: [number, number]; // BOSS rooms, knocked down: seconds before bleeding out, seconds of being picked up (absent = on your feet)
+  wd?: [number, number]; // BOSS rooms: the wind on you, m/s² along x and z (absent = none)
+}
+
+/** BOSS rooms: the boss, as everyone needs it to draw it and its health bar. */
+export interface SnapBoss {
+  k: BossId;
+  x: number; y: number; z: number; // its feet
+  a: number; // yaw
+  h: number; // hit points left
+  m: number; // hit points at the start
+  s: number; // stage (0..2)
+  t: BossAttack;
+  u: number; // seconds into that attack
+  hz?: SnapHazard[]; // what it has set loose (absent = nothing)
+}
+
+/** BOSS rooms: one hazard (see Hazard in sim/boss.ts). Clients draw it from these; it hurts only on the host. */
+export interface SnapHazard {
+  i: number; // id
+  k: HazardKind;
+  x: number; y: number; z: number;
+  t: number; // seconds since it appeared
+  w: number; // seconds of warning
+  l: number; // seconds live after that
+  s: number; // size (radius, width)
+  a?: number; // wave: its axis
+  f?: [number, number]; // slab: thrown from (x, z)
+  g?: number; // the height of the surface it lands on (absent: the arena's floor)
 }
 
 export interface Snapshot {
@@ -85,6 +117,7 @@ export interface Snapshot {
   pk: SnapPickup[];
   pr: SnapProjectile[];
   zr: number; // zone radius, 0 = no zone
+  bs?: SnapBoss; // BOSS rooms (absent = no boss)
 }
 
 /**
@@ -141,7 +174,8 @@ export const FLAG_ALIVE = 1, FLAG_CROUCHED = 2, FLAG_SLIDING = 4, FLAG_GROUNDED 
   FLAG_BROOM = 16384, // riding a SKYSWEEPER
   FLAG_BIKE = 32768, // riding a SLABRIDER
   FLAG_WHEELIE = 65536, // ...on its back wheel
-  FLAG_TUMBLE = 131072; // thrown off it, tumbling
+  FLAG_TUMBLE = 131072, // thrown off it, tumbling
+  FLAG_DOWNED = 262144; // BOSS rooms: knocked down, waiting to be picked up
 
 /** Public STUN servers, plus the user's optional TURN server (Settings) for restrictive NATs. */
 export function iceServers(turn: { url: string; username: string; credential: string }): RTCIceServer[] {

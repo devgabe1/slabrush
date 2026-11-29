@@ -1,3 +1,4 @@
+import { REVIVE } from '../config/boss';
 import { MOVE } from '../config/movement';
 import { WEAPONS } from '../config/weapons';
 import { BIKE, BROOM, PLAYER } from '../config/game';
@@ -69,6 +70,10 @@ export function pmove(p: Player, cmd: InputCmd, world: World, dt: number, tick: 
     p.tumbleT = Math.max(0, p.tumbleT - dt);
     cmd = { ...cmd, moveF: 0, moveR: 0, buttons: cmd.buttons & ~(BTN.JUMP | BTN.CROUCH | BTN.DUCK | BTN.WALK) };
   }
+  // Knocked down (BOSS rooms): crawling on the floor, slowly; no jumping, sliding or walking upright.
+  if (p.downT > 0) {
+    cmd = { ...cmd, moveF: cmd.moveF * REVIVE.crawl, moveR: cmd.moveR * REVIVE.crawl, buttons: (cmd.buttons & ~(BTN.JUMP | BTN.CROUCH | BTN.WALK)) | BTN.DUCK };
+  }
   const jet = jetControl(p, cmd, dt);
   if (jet) return ev | jetMove(p, world, dt, jet);
 
@@ -80,6 +85,8 @@ export function pmove(p: Player, cmd: InputCmd, world: World, dt: number, tick: 
 
   groundCheck(p, world, maxs);
   p.groundTime = p.grounded ? p.groundTime + dt : 0;
+  // BOSS rooms: blown about by a gust or a tornado (Player.wind, set by the host, carried by the snapshot).
+  if (p.wind.x || p.wind.z) { vel.x += p.wind.x * dt; vel.z += p.wind.z * dt; }
 
   // --- wish direction from input, relative to view yaw ---
   const sy = Math.sin(p.yaw), cy = Math.cos(p.yaw);
