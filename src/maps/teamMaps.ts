@@ -7,7 +7,7 @@ import { variantFor, type PropKind } from './props';
 
 // TEAM matches are played on three hand-built maps, never on generated ones:
 //   SUNGATE OASIS    - Egyptian temples facing each other across the Nile at golden hour
-//   ARCADE SKYLINE   - two neon rooftops over a highway canyon at night
+//   BLOSSOM SHRINE   - two temple halls across a koi pond in a spring garden
 //   FROSTFANG FJORD  - two Viking longhouses across a frozen lake under the aurora
 //
 // Every map is a mirror image across x = 0: RED's half (west, -x) is BLUE's half
@@ -330,201 +330,215 @@ function oasis(seed: number): MapDef {
 }
 
 // =====================================================================
-// ARCADE SKYLINE
-// Night over a megacity. Each team holds a rooftop; between them a highway
-// canyon drops forty storeys to the traffic (fall in and you are gone). Cross
-// on the open glass bridge (the prize lies in the middle of it), hop the
-// hovering stepping pads, ride a shuttle platform, or climb your billboard
-// tower and duel on the skybridge six metres up. The rooftops are a retro
-// playground: giant arcade cabinets, a cassette tape the size of a wall, a
-// puzzle cube, a joystick, a floppy disk to stand on. Neon in each team's
-// colour, screens flickering, holograms over the canyon, flying traffic.
+// BLOSSOM SHRINE
+// A temple garden in the hills on a clear spring day. Each team spawns in its
+// temple hall, raised on a stone platform behind a great vermilion gate, with
+// stone lanterns along the approach. Each side has a pagoda whose balcony
+// looks over the garden, cherry trees in bloom, and a bamboo grove (close
+// quarters) with a tea house in it. In the middle a koi pond: cross on the
+// arched moon bridge (the prize on top), hop the stepping stones, or wade.
+// North of the pond runs a tunnel of red gates, shot through between the
+// posts; south, a raked gravel garden of boulders round a bell pavilion.
+// Cranes circle overhead and petals drift on the wind. Daylight and soft
+// colours throughout, so players stand out against the scenery.
 // =====================================================================
 
-const SKYLINE_PALETTE: Palette = {
-  sky: 0x1c0b34, fogNear: 55, fogFar: 260, sun: 0xd0a0ff, ambientSky: 0xb890ff, ambientGround: 0x3a1848,
+const SHRINE_PALETTE: Palette = {
+  sky: 0xbfe0f4, fogNear: 80, fogFar: 320, sun: 0xfff4e0, ambientSky: 0xe8f2ff, ambientGround: 0x5a6a48,
   mats: {
-    concrete: '#3a3f56', concreteDark: '#22252f', tile: '#3a2266', metal: '#4e5f88', hazard: '#ff2e88', ice: '#2a6a9a', conveyor: '#22242e', lava: '#ff3a8a',
-    glass: '#ffd890', panel: '#2ee8ff', panelAlt: '#ff2e88', iron: '#33363f', silver: '#c8ccd8',
+    concrete: '#a8a498', concreteDark: '#6a665e', tile: '#4a5868', metal: '#8a6a3a', hazard: '#d9a520', ice: '#e8f0f4', conveyor: '#3a3d42', lava: '#ff6a1a',
+    grass: '#6aa84a', sand: '#e6dfcc', stone: '#9c9a90', planks: '#7a4a2c', log: '#5a3a26', leaves: '#f2a6c2', water: '#4a9ac0', iron: '#c8402a',
   },
 };
 
-const NEON = [0x2ee8ff, 0xff2e88, 0xffe14a, 0x8aff3a, 0xb45ae8];
+const LAMP = 0xffd890;
 
-function skyline(seed: number): MapDef {
+/** A stone lantern: a base, a post, a lit firebox, a broad cap. */
+function stoneLantern(k: Kit, u: number, z: number): void {
+  k.box(u - 0.5, 0, z - 0.5, u + 0.5, 0.3, z + 0.5, 'stone');
+  k.box(u - 0.2, 0.3, z - 0.2, u + 0.2, 1.1, z + 0.2, 'stone');
+  k.box(u - 0.4, 1.1, z - 0.4, u + 0.4, 1.6, z + 0.4, 'stone');
+  k.glow(u - 0.42, 1.2, z - 0.18, u + 0.42, 1.5, z + 0.18, LAMP);
+  k.glow(u - 0.18, 1.2, z - 0.42, u + 0.18, 1.5, z + 0.42, LAMP);
+  k.box(u - 0.6, 1.6, z - 0.6, u + 0.6, 1.85, z + 0.6, 'stone');
+  k.box(u - 0.15, 1.85, z - 0.15, u + 0.15, 2.1, z + 0.15, 'stone');
+}
+
+/** A cherry tree in bloom: the canopy starts above head height, so only the trunk is in the way. */
+function cherry(k: Kit, u: number, z: number, h: number): void {
+  k.box(u - 0.3, 0, z - 0.3, u + 0.3, h + 0.6, z + 0.3, 'log');
+  k.box(u - 2.2, h, z - 1.8, u + 2.2, h + 1.2, z + 1.8, 'leaves');
+  k.box(u - 1.6, h + 1.2, z - 2.2, u + 1.6, h + 2, z + 2.2, 'leaves');
+  k.box(u - 1.1, h + 2, z - 1.1, u + 1.1, h + 2.6, z + 1.1, 'leaves');
+}
+
+/** A bamboo stalk, with a tuft of leaves at the top. */
+function bamboo(k: Kit, u: number, z: number, h: number): void {
+  k.box(u - 0.12, 0, z - 0.12, u + 0.12, h, z + 0.12, 'grass');
+  k.box(u - 0.7, h - 0.5, z - 0.7, u + 0.7, h, z + 0.7, 'grass');
+}
+
+function shrine(seed: number): MapDef {
   const k = new Kit();
 
-  // ---- the canyon (x -6..6): the ways across ----
-  // The glass bridge: wide open, the prize in the middle.
-  k.box(-6, -0.4, -2.5, 6, 0, 2.5, 'metal');
-  for (const z of [-2.5, 2.3]) {
-    k.box(-6, 0, z, 6, 1, z + 0.2, 'iron');
-    k.glow(-6, 1, z, 6, 1.06, z + 0.2, 0x2ee8ff);
-  }
-  k.glow(-6, -0.6, -2.3, 6, -0.4, 2.3, 0xff2e88); // lit from underneath
-  k.spot(0, 0, 0, 'prize');
-  // The stepping pads: three running jumps.
-  for (const x of [-2.4, 2.4]) {
-    k.box(x - 1.2, -0.5, -13, x + 1.2, 0, -10, 'metal');
-    k.glow(x - 1.2, -0.7, -12.8, x + 1.2, -0.5, -10.2, 0xffe14a);
-  }
-  k.spot(-2.4, 0, -11.5, 'pads');
-  k.spot(2.4, 0, -11.5, 'pads');
-  // Two shuttles, one setting out from each side.
-  const shuttle = { dy: 0, dz: 0, moveTime: 3.2, waitA: 1.6, waitB: 1.6, phase: 0 };
-  k.solids.push({ ...box(-6, -0.4, 15, -2, 0, 18.5, 'panel'), mover: { ...shuttle, dx: 8 } });
-  k.solids.push({ ...box(2, -0.4, -19.5, 6, 0, -16, 'panel'), mover: { ...shuttle, dx: -8 } });
-  // The skybridge between the billboard towers, six metres up.
-  k.box(-9, 5.6, 10, 9, 6, 12, 'metal');
-  k.glow(-9, 5.4, 10.2, 9, 5.6, 11.8, 0xb45ae8);
-  k.spot(0, 6, 11, 'sky');
-  // Far below: the highway, both ways, two decks.
-  for (const [x, y, dir, color] of [[-3, -18, 1, 0xfff2d0], [3, -18, -1, 0xff3a3a], [-2, -26, -1, 0xff3a3a], [2, -26, 1, 0xfff2d0]] as const) {
-    k.traffic.push({ a: v3(x, y, -160 * dir), b: v3(x, y, 160 * dir), color, count: 30, speed: 22 + hash(x, y) * 8 });
-  }
-  k.holos.push({ pos: v3(0, 24, 0), size: 6, color: 0x2ee8ff, kind: 0 });
-  k.holos.push({ pos: v3(0, 30, -60), size: 9, color: 0xff2e88, kind: 1 });
-  k.holos.push({ pos: v3(0, 34, 60), size: 8, color: 0xffe14a, kind: 3 });
-  k.life.push({ kind: 'swarm', center: v3(0, 8, 0), spread: 10, count: 16, colors: NEON, size: 0.12, glow: true });
+  // ---- the middle (x -12..12): the koi pond, its bridge and stones ----
+  k.box(-12, -1, 7, 12, 0, 26, 'grass');
+  k.box(-12, -1, -26, 12, 0, -7, 'sand'); // the raked gravel garden
+  k.box(-12, -1, -7, -9, 0, 7, 'grass');
+  k.box(9, -1, -7, 12, 0, 7, 'grass');
+  k.box(-9, -1.6, -7, 9, -0.6, 7, 'water'); // the pond: knee deep, climb out anywhere
+  // The moon bridge: high enough to wade under.
+  k.ramp(-9.5, 0, -1.5, -4, 2, 1.5, '+x', 'planks');
+  k.ramp(4, 0, -1.5, 9.5, 2, 1.5, '-x', 'planks');
+  k.box(-4, 1.6, -1.5, 4, 2, 1.5, 'planks');
+  for (const z of [-1.5, 1.3]) k.box(-4, 2, z, 4, 2.8, z + 0.2, 'iron');
+  k.spot(0, 2, 0, 'prize');
+  // Stepping stones across the south of the pond.
+  for (const x of [-7.2, -4.4, -1.5, 1.5, 4.4, 7.2]) k.box(x - 0.7, -0.6, -5.7, x + 0.7, 0, -4.3, 'stone');
+  for (const z of [-6.2, 6.2]) { k.prop('papyrusReeds', -8.3, -0.6, z); k.prop('papyrusReeds', 8.3, -0.6, z); }
+  k.life.push({ kind: 'swarm', center: v3(0, -0.4, 4), spread: 2.2, count: 7, colors: [0xff7a2a, 0xffffff, 0xffb040], size: 0.32 }); // koi
+  k.life.push({ kind: 'swarm', center: v3(0, -0.4, -2.5), spread: 2, count: 5, colors: [0xff7a2a, 0xf4f4f0], size: 0.32 });
 
-  // ---- each rooftop ----
+  // North: a tunnel of red gates, a pair of posts every metre and a half.
+  for (let i = 0; i < 16; i++) {
+    const x = -11.25 + i * 1.5;
+    k.box(x - 0.18, 0, 14.6, x + 0.18, 3, 14.96, 'iron');
+    k.box(x - 0.18, 0, 18.04, x + 0.18, 3, 18.4, 'iron');
+    k.box(x - 0.25, 3, 14.3, x + 0.25, 3.4, 18.7, 'iron');
+    k.box(x - 0.2, 3.4, 14.2, x + 0.2, 3.55, 18.8, 'log');
+  }
+  k.spot(0, 0, 16.5, 'gates');
+  for (const x of [-7, -2.5, 2.5, 7]) k.prop('lantern', x, 0, 21.5);
+  k.prop('bench', 0, 0, 22.5, SOUTH);
+
+  // South: boulders in the raked gravel round a bell pavilion.
+  k.box(-2.5, 0, -21.5, 2.5, 0.45, -16.5, 'stone');
+  for (const [x, z] of [[-2.2, -21.2], [1.8, -21.2], [-2.2, -17.2], [1.8, -17.2]]) k.box(x, 0.45, z, x + 0.4, 3.8, z + 0.4, 'iron');
+  k.box(-3.2, 3.8, -22.2, 3.2, 4.2, -15.8, 'tile');
+  k.box(-2.2, 4.2, -21.2, 2.2, 4.9, -16.8, 'tile');
+  k.box(-0.2, 3.5, -19.2, 0.2, 3.8, -18.8, 'log');
+  k.box(-0.7, 2.4, -19.7, 0.7, 3.5, -18.3, 'metal'); // the bronze bell
+  k.spot(0, 0.45, -19, 'bell');
+  for (const s of [-1, 1]) {
+    k.box(s * 6 - 1.3, 0, -13.6, s * 6 + 1.3, 1.5, -11.6, 'stone');
+    k.box(s * 7.5 - 0.8, 0, -23, s * 7.5 + 0.8, 1, -21.4, 'stone');
+    k.box(s * 2.8 - 0.6, 0, -13.4, s * 2.8 + 0.6, 0.9, -12.2, 'stone');
+  }
+  for (let i = 0; i < 9; i++) k.decor.push({ min: v3(-11.5, 0, -24 + i * 1.6), max: v3(11.5, 0.02, -23.92 + i * 1.6), color: 0xcfc6b0 }); // the rake lines
+
+  // ---- each half ----
   k.half((k) => {
-    const team = k.team;
-    // The tower under the roof, and the roof.
-    k.box(6, -60, -23, 44, -0.5, 23, 'glass');
-    k.box(6, -0.5, -23, 44, 0, 23, 'concrete');
-    k.screen(5.8, -14, -18, 6, -3, -8, '-x', k.s > 0 ? 2 : 5); // billboards down the canyon wall
-    k.screen(5.8, -24, 4, 6, -6, 9, '-x', k.s > 0 ? 8 : 11);
-    // Parapets: too high to hop over on the sides, waist high along the canyon (mind the drop).
-    k.box(6, 0, 22.4, 44, 1.4, 23, 'concreteDark');
-    k.box(6, 0, -23, 44, 1.4, -22.4, 'concreteDark');
-    k.glow(6, 1.4, 22.4, 44, 1.48, 23, team);
-    k.glow(6, 1.4, -23, 44, 1.48, -22.4, team);
-    for (const [z0, z1] of [[-22.4, -19.5], [-16, -13], [-10, -2.5], [2.5, 15], [18.5, 22.4]]) {
-      k.box(6, 0, z0, 6.4, 1, z1, 'iron');
-      k.glow(6, 1, z0, 6.4, 1.05, z1, team);
+    k.box(12, -1, -26, 46, 0, 26, 'grass');
+    // The compound wall, roofed with tiles.
+    k.box(44, 0, -27, 45, 4, 27, 'stone');
+    k.box(43.8, 4, -27, 45.2, 4.3, 27, 'tile');
+    k.box(12, 0, 26, 45, 3, 27, 'stone');
+    k.box(12, 3, 25.8, 45, 3.3, 27.2, 'tile');
+    k.box(12, 0, -27, 45, 3, -26, 'stone');
+    k.box(12, 3, -27.2, 45, 3.3, -25.8, 'tile');
+
+    // The temple hall, raised on a platform, open at the front.
+    const P = 0.9;
+    k.box(32, 0, -9, 43, P, 9, 'stone');
+    k.box(30.5, 0, -3, 32, 0.45, 3, 'stone'); // steps up
+    k.box(31.25, 0.45, -3, 32, P, 3, 'stone');
+    for (const u of [33, 37, 41]) for (const z of [-8.3, 7.8]) k.box(u, P, z, u + 0.5, 4.4, z + 0.5, 'iron');
+    k.box(42.5, P, -9, 43, 4.4, 9, 'planks'); // back wall
+    k.box(39, P, -9, 42.5, 4.4, -8.5, 'planks');
+    k.box(39, P, 8.5, 42.5, 4.4, 9, 'planks');
+    k.box(31.5, 4.4, -10.5, 44, 4.8, 10.5, 'tile'); // the roof: broad eaves, two slopes, a ridge
+    k.ramp(32, 4.8, -10, 43.5, 7.2, 0, '+z', 'tile');
+    k.ramp(32, 4.8, 0, 43.5, 7.2, 10, '-z', 'tile');
+    k.box(31.6, 7, -0.3, 43.9, 7.5, 0.3, 'tile');
+    for (const z of [-10.5, 10.5]) k.box(31.2, 4.8, z - 0.3, 31.8, 5.3, z + 0.3, 'tile'); // upturned corners
+    k.glow(31.46, 4.45, -3, 31.5, 4.75, 3, k.team); // the team's colour along the eave
+    k.prop('statue', 41.6, P, 0, IN);
+    k.prop('tapestry', 42.5, 2.6, 4, IN);
+    k.prop('tapestry', 42.5, 2.6, -4, IN);
+    k.prop('vase', 41.8, P, 2.4);
+    k.prop('vase', 41.8, P, -2.4);
+    k.prop('lantern', 33.8, P, 5.5);
+    k.prop('lantern', 33.8, P, -5.5);
+    for (const u of [35, 39]) for (const z of [-4, 4]) k.spawn(u, P, z);
+    k.spawn(39, P, 0);
+    k.spawn(35, P, 0);
+    k.spawn(38, 0, 19);
+    k.spawn(38, 0, -14.5);
+
+    // The great gate on the approach, stone lanterns along the path.
+    for (const z of [-3.3, 3.3]) k.box(27.2, 0, z - 0.3, 27.8, 5, z + 0.3, 'iron');
+    k.box(27.15, 4, -3.9, 27.85, 4.4, 3.9, 'iron');
+    k.box(27.05, 5, -5, 27.95, 5.5, 5, 'iron');
+    k.box(27, 5.5, -5.4, 28, 5.8, 5.4, 'log');
+    k.glow(26.95, 4.45, -0.6, 27.05, 4.95, 0.6, k.team);
+    for (const u of [16, 21.5]) for (const z of [-4.5, 4.5]) stoneLantern(k, u, z);
+    k.spot(27.5, 0, 0);
+
+    // The pagoda: stairs to a balcony with a rail, three roofs and a spire above.
+    k.box(21.5, 0, 14.5, 23.5, 12, 16.5, 'planks');
+    for (const [u, z] of [[20, 13], [24.6, 13], [20, 17.6], [24.6, 17.6]]) k.box(u, 0, z, u + 0.4, 6.2, z + 0.4, 'iron');
+    k.box(20, 3.2, 13, 25, 3.6, 18, 'planks');
+    k.box(20, 3.6, 13, 20.25, 4.4, 18, 'iron');
+    k.box(20, 3.6, 13, 25, 4.4, 13.25, 'iron');
+    k.box(20, 3.6, 17.75, 25, 4.4, 18, 'iron');
+    k.box(24.75, 3.6, 15, 25, 4.4, 18, 'iron');
+    k.ramp(25, 0, 13.25, 31, 3.6, 15, '-x', 'planks');
+    k.box(19.4, 6.2, 12.4, 25.6, 6.6, 18.6, 'tile');
+    k.box(20.2, 8.6, 13.2, 24.8, 9, 17.8, 'tile');
+    k.box(20.8, 10.8, 13.8, 24.2, 11.2, 17.2, 'tile');
+    k.box(22.3, 12, 15.3, 22.7, 14, 15.7, 'metal');
+    k.spot(20.9, 3.6, 15.5);
+
+    // The garden: cherry trees, hedges, a stone wall to hide behind, a bench.
+    cherry(k, 15, 10, 2.4);
+    cherry(k, 18, -8, 2.6);
+    cherry(k, 30, 9, 2.5);
+    k.box(13, 0, 2.5, 13.6, 1.1, 6, 'stone');
+    k.box(13, 0, -6, 13.6, 1.1, -2.5, 'stone');
+    k.box(18.5, 0, 3.5, 21.5, 1.2, 4.6, 'grass');
+    k.box(24, 0, -10.5, 28, 1.2, -9.4, 'grass');
+    k.prop('bench', 30, 0, 12.5, NORTH);
+    k.spot(15, 0, -5);
+    k.spot(17, 0, 7.5);
+    k.spot(13.5, 0, -11);
+    k.life.push({ kind: 'swarm', center: k.pt(16, 3.5, 2), spread: 6, count: 10, colors: [0xffc0d8, 0xffffff, 0xf8a0c0], size: 0.12 });
+
+    // The bamboo grove to the south, and the tea house in it.
+    for (let u = 13; u <= 42; u += 1.7) for (let z = -25; z <= -13; z += 1.7) {
+      const r = hash(Math.round(u * 10), Math.round(z * 10));
+      if (r < 0.42) continue;
+      const bu = u + (hash(r * 97) - 0.5) * 0.8, bz = z + (hash(r * 53) - 0.5) * 0.8;
+      const near = (cu: number, cz: number, rad: number) => Math.hypot(bu - cu, bz - cz) < rad;
+      if (near(24, -19, 2.2) || near(38, -14.5, 2.2) || near(13.5, -11, 2) || (bu > 28.5 && bu < 35.5 && bz > -22.5 && bz < -15.5) || bz > -13.6) continue;
+      bamboo(k, bu, bz, 6 + hash(r * 31) * 3);
     }
-    // The back wall and its giant screen.
-    k.box(43, 0, -23, 44, 9, 23, 'concreteDark');
-    k.screen(42.8, 2, -10, 43, 8.5, 10, '-x', k.s > 0 ? 3 : 7);
-    k.glow(42.9, 8.6, -10.2, 43, 8.8, 10.2, team);
-    for (const z of [-20, 20]) k.glow(42.6, 2, z - 0.4, 43, 8.8, z + 0.4, NEON[(z > 0 ? 1 : 0) + (k.s > 0 ? 2 : 0)]); // neon pillars
-
-    // The arcade's entrance: a canopy over the spawn.
-    for (const [u, z] of [[33, -7], [33, 6.4], [40.4, -7], [40.4, 6.4]]) k.box(u, 0, z, u + 0.6, 4, z + 0.6, 'iron');
-    k.box(33, 4, -7.5, 41, 4.4, 7.5, 'metal');
-    k.glow(32.9, 4, -7.5, 33, 4.4, 7.5, team); // the marquee
-    k.screen(32.8, 4.6, -5, 33, 6.4, 5, '-x', k.s > 0 ? 4 : 9);
-    for (const u of [36, 39]) for (const z of [-4, 0, 4]) k.spawn(u, 0, z);
-    k.spawn(37, 0, 18);
-    k.spawn(37, 0, -18);
-    k.prop('flag', 41.5, 0, -6, IN);
-    k.prop('flag', 41.5, 0, 6, IN);
-    k.prop('plant', 32, 0, 8.6);
-    k.prop('plant', 32, 0, -8.6);
-
-    // Arcade cabinets (cover), screens facing the canyon.
-    const cabinet = (u: number, z: number, style: number) => {
-      k.box(u - 0.6, 0, z - 0.8, u + 0.6, 2.6, z + 0.8, 'iron');
-      k.box(u - 1, 0.9, z - 0.75, u - 0.6, 1.1, z + 0.75, 'metal');
-      k.screen(u - 0.62, 1.3, z - 0.6, u - 0.6, 2.1, z + 0.6, '-x', style);
-      k.glow(u - 0.65, 2.2, z - 0.7, u - 0.6, 2.5, z + 0.7, NEON[style % NEON.length]);
-      k.glow(u - 0.9, 1.1, z - 0.3, u - 0.75, 1.15, z - 0.15, 0xff3040);
-      k.glow(u - 0.9, 1.1, z + 0.15, u - 0.75, 1.15, z + 0.3, 0x3aff60);
-    };
-    cabinet(31, -12, 1);
-    cabinet(31, -14, 6);
-    cabinet(31, 12, 10);
-    cabinet(31, 14, 0);
-    k.spot(28, 0, -13);
-    k.spot(28, 0, 13);
-
-    // A cassette tape on its edge, as tall as a wall: shoot through the reels.
-    const cu = 20, c0 = 19.6, c1 = 20.4;
-    k.box(c0, 0, -9, c1, 1.2, -3, 'concreteDark');
-    k.box(c0, 2.6, -9, c1, 3.8, -3, 'concreteDark');
-    for (const [z0, z1] of [[-9, -8.2], [-6.6, -5.4], [-3.8, -3]]) k.box(c0, 1.2, z0, c1, 2.6, z1, 'concreteDark');
-    for (const zc of [-7.4, -4.6]) k.glow(cu - 0.1, 1.7, zc - 0.2, cu + 0.1, 2.1, zc + 0.2, 0xf4f4f0); // reel hubs
-    k.glow(c0 - 0.04, 2.9, -8.6, c0, 3.5, -3.4, 0xffe14a); // the label
-    k.glow(c1, 2.9, -8.6, c1 + 0.04, 3.5, -3.4, 0xffe14a);
-    k.spot(22, 0, -6);
-
-    // A puzzle cube, mid-twist colours on every side.
-    const q = 22, qz = 6, h = 1.35, cell = 0.9;
-    k.box(q - h, 0, qz - h, q + h, 2 * h, qz + h, 'concreteDark');
-    const colours = [0xff3030, 0x30d040, 0x3070ff, 0xffe030, 0xf4f4f0, 0xff8a20];
-    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
-      const c = (f: number) => colours[Math.floor(hash(i + f * 3, j) * 6)]; // (the same pattern on both sides)
-      const a = -h + 0.06 + i * cell, b = a + cell - 0.12, y = 0.06 + j * cell, t = y + cell - 0.12;
-      k.glow(q - h - 0.03, y, qz + a, q - h, t, qz + b, c(0));
-      k.glow(q + h, y, qz + a, q + h + 0.03, t, qz + b, c(1));
-      k.glow(q + a, y, qz - h - 0.03, q + b, t, qz - h, c(2));
-      k.glow(q + a, y, qz + h, q + b, t, qz + h + 0.03, c(3));
-      k.glow(q + a, 2 * h, qz - h + 0.06 + j * cell, q + b, 2 * h + 0.03, qz - h + j * cell + cell - 0.06, c(4));
-    }
-
-    // A joystick, ball and all.
-    k.box(13.8, 0, -18.2, 16.2, 0.8, -15.8, 'iron');
-    k.box(14.8, 0.8, -17.2, 15.2, 3.2, -16.8, 'iron');
-    k.glow(14.4, 3.2, -17.6, 15.6, 4.4, -16.4, 0xff3040);
-    k.glow(14.1, 0.8, -15.9 - 0.6, 14.5, 0.86, -15.9 - 0.2, 0xffe14a);
-    k.glow(15.5, 0.8, -15.9 - 0.6, 15.9, 0.86, -15.9 - 0.2, 0x2ee8ff);
-    k.spot(12, 0, -18);
-
-    // A floppy disk to stand on: metal shutter, white label.
-    k.box(16, 0, 14, 20.5, 0.9, 18.5, 'metal');
-    k.box(17.2, 0.9, 14, 19.3, 0.95, 15.6, 'silver');
-    k.glow(16.6, 0.9, 16.4, 19.9, 0.93, 18.2, 0xf4f4f0);
-    k.spot(18.2, 0.9, 17.3);
-
-    // The billboard tower: a ramp up behind, the skybridge off the front.
-    k.box(9, 0, 9, 13, 6, 13, 'concreteDark');
-    k.ramp(13, 0, 9.3, 21, 6, 11.3, '-x', 'metal');
-    k.box(9, 6, 12.7, 13, 6.9, 13, 'iron');
-    k.box(9, 6, 9, 13, 6.9, 9.3, 'iron');
-    k.glow(9, 6.9, 12.7, 13, 6.95, 13, team);
-    k.glow(9, 6.9, 9, 13, 6.95, 9.3, team);
-    k.screen(8.8, 0.5, 9.2, 9, 5.3, 12.8, '-x', k.s > 0 ? 0 : 6);
-    k.spot(11, 6, 11.4);
-
-    // Rooftop clutter: air conditioners, a water tank on legs.
-    k.box(25, 0, -21, 27, 1.3, -19, 'iron');
-    k.box(35, 0, -21.5, 37.5, 1.3, -20, 'iron');
-    for (const [u, z] of [[24.5, 17.5], [27, 17.5], [24.5, 20], [27, 20]]) k.box(u, 0, z, u + 0.3, 3, z + 0.3, 'iron');
-    k.box(24.2, 3, 17.2, 27.6, 5.6, 20.6, 'metal');
-    k.glow(24.15, 4.2, 17.2, 24.2, 4.4, 20.6, team);
-    k.spot(27, 0, 1);
+    k.box(29.5, 0, -21.5, 34.5, 0.45, -16.5, 'planks'); // the tea house: a floor, posts, a roof
+    for (const [u, z] of [[29.5, -21.5], [34.1, -21.5], [29.5, -16.9], [34.1, -16.9]]) k.box(u, 0.45, z, u + 0.4, 3, z + 0.4, 'log');
+    k.box(29, 3, -22, 35, 3.3, -16, 'tile');
+    k.box(30, 3.3, -21, 34, 3.8, -17, 'tile');
+    k.prop('vase', 33.2, 0.45, -20.6);
+    k.spot(32, 0.45, -19);
+    k.spot(24, 0, -19);
   });
 
-  // ---- the city all round ----
-  for (let gx = -7; gx <= 7; gx++) for (let gz = -7; gz <= 7; gz++) {
-    const cx = gx * 16 + (hash(gx, gz) - 0.5) * 4, cz = gz * 16 + (hash(gz, gx) - 0.5) * 4;
-    const w = 4 + hash(gx, gz, 1) * 3, d = 4 + hash(gx, gz, 2) * 3;
-    if (Math.abs(cx) - w < 8) continue; // the canyon stays open
-    if (Math.abs(cx) - w < 52 && Math.abs(cz) - d < 30) continue; // nothing near enough to jump to
-    if (hash(gx, gz, 3) < 0.12) continue;
-    const top = -20 + hash(gx, gz, 4) * 80;
-    k.solids.push(box(cx - w, -60, cz - d, cx + w, top, cz + d, 'glass'));
-    k.decor.push({ min: v3(cx - w - 0.05, top, cz - d - 0.05), max: v3(cx + w + 0.05, top + 0.3, cz + d + 0.05), color: NEON[Math.floor(hash(gx, gz, 5) * NEON.length)] });
-    if (hash(gx, gz, 6) < 0.3) {
-      // A billboard on the side facing the arena.
-      const alongX = Math.abs(cx) > Math.abs(cz);
-      const face = alongX ? (cx > 0 ? '-x' : '+x') : (cz > 0 ? '-z' : '+z');
-      const y0 = top - 14, y1 = top - 4;
-      if (alongX) { const fx = cx > 0 ? cx - w - 0.2 : cx + w; k.screens.push({ min: v3(fx, y0, cz - d * 0.7), max: v3(fx + 0.2, y1, cz + d * 0.7), face, style: (gx * 7 + gz * 3 + 99) % 12 }); }
-      else { const fz = cz > 0 ? cz - d - 0.2 : cz + d; k.screens.push({ min: v3(cx - w * 0.7, y0, fz), max: v3(cx + w * 0.7, y1, fz + 0.2), face, style: (gx * 5 + gz * 11 + 99) % 12 }); }
-    }
-    if (top > 40 && hash(gx, gz, 7) < 0.35) k.holos.push({ pos: v3(cx, top + 12, cz), size: 4 + hash(gx, gz, 8) * 4, color: NEON[Math.floor(hash(gx, gz, 9) * NEON.length)], kind: Math.floor(hash(gx, gz, 10) * 4) });
+  // ---- the hills round about ----
+  k.outskirts(45, 27, 'grass');
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2, r = 90 + hash(i, 11) * 60;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, w = 18 + hash(i, 12) * 20, h = 10 + hash(i, 13) * 22;
+    k.solids.push(box(x - w, 0, z - w, x + w, h, z + w, 'grass'));
+    k.solids.push(box(x - w * 0.6, h, z - w * 0.6, x + w * 0.6, h + 6, z + w * 0.6, 'grass'));
   }
-  // Flying traffic between the towers.
-  for (let i = 0; i < 6; i++) {
-    const y = 18 + i * 7, z = (i % 2 ? 1 : -1) * (45 + i * 12);
-    k.traffic.push({ a: v3(-200, y, z), b: v3(200, y, z), color: NEON[i % NEON.length], count: 8, speed: 28 + i * 4 });
-    k.traffic.push({ a: v3((i % 2 ? -1 : 1) * (70 + i * 10), y + 3, 200), b: v3((i % 2 ? -1 : 1) * (70 + i * 10), y + 3, -200), color: 0xfff2d0, count: 8, speed: 30 });
-  }
-  k.life.push({ kind: 'walkers', a: v3(-60, 12.5, -45), b: v3(-44, 12.5, -45), count: 2, gap: 3, shape: 'alien', colors: [0x8aff3a], size: 1, speed: 0.7 });
+  // A far mountain with snow on its peak, and a pagoda on a far hill.
+  stepPyramid(k, 30, 230, 0, 70, 10, 9, 'stone');
+  k.solids.push(box(16, 81, 216, 44, 92, 244, 'ice'));
+  for (let i = 0; i < 5; i++) { const w = 4 - i * 0.6; k.solids.push(box(-120 - w, 30 + i * 4, 60 - w, -120 + w, 30 + i * 4 + 0.6, 60 + w, 'tile')); }
+  k.solids.push(box(-121, 0, 59, -119, 50, 61, 'planks'));
+  k.life.push({ kind: 'flock', center: v3(0, 24, 0), radius: 30, count: 5, color: 0xf8f8f4, size: 1.1, speed: 5 }); // cranes
+  k.life.push({ kind: 'wind', x0: -60, x1: 60, z0: -26, z1: 26, y0: 1, y1: 12, count: 120, color: 0xf8b8d0, speed: 1.2 }); // petals
+  k.life.push({ kind: 'clouds', x0: -300, x1: 300, boxes: [0, 1, 2, 3, 4, 5].map((i) => ({ x: -250 + i * 100, y: 75 + hash(i, 14) * 20, z: -160 + hash(i, 15) * 320, w: 30, d: 14 })), speed: 1.5 });
 
-  return k.finish('skyline', 'ARCADE SKYLINE', seed, SKYLINE_PALETTE, 46, -30, 'prize');
+  return k.finish('shrine', 'BLOSSOM SHRINE', seed, SHRINE_PALETTE, 46, -22, 'prize');
 }
 
 // =====================================================================
@@ -754,7 +768,7 @@ function fjord(seed: number): MapDef {
 /** Every team map, in the rotation or not (see `off`). */
 export const TEAM_MAPS: TeamMap[] = [
   { id: 'team:oasis', name: 'SUNGATE OASIS', build: oasis, off: true }, // disabled for now: delete `off` to bring it back
-  { id: 'team:skyline', name: 'ARCADE SKYLINE', build: skyline },
+  { id: 'team:shrine', name: 'BLOSSOM SHRINE', build: shrine },
   { id: 'team:fjord', name: 'FROSTFANG FJORD', build: fjord },
 ];
 
