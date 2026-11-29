@@ -816,6 +816,29 @@ export const TIER_WEIGHT = [3, 2, 1] as const;
 export const WEAPON_TIERS: WeaponId[][] = [0, 1, 2].map((t) =>
   (Object.keys(WEAPONS) as WeaponId[]).filter((id) => id !== 'fists' && WEAPONS[id].category !== 'legendary' && WEAPONS[id].category !== 'vehicle' && WEAPONS[id].tier === t));
 
+/**
+ * The aura around a weapon lying on the map: a thin glow that follows its outline,
+ * coloured by how rare it is, so you can tell at a glance what is worth running to.
+ * Colours by rarity: tier 0, tier 1, tier 2, then legendary (the same purple as the
+ * legendary pillar). Vehicles have none: they are big enough to spot already.
+ */
+export const AURA = {
+  colors: [0xd8dde4, 0x4fd86a, 0x3a9cff, 0xb070ff], // basic white, standard green, power blue, legendary purple
+  inner: 0.012, // width of the bright inner line beyond the model, metres
+  outer: 0.035, // width of the faint outer glow, metres
+  innerOpacity: 0.7,
+  outerOpacity: 0.22,
+  pulse: 0.15, // how much the opacity breathes, as a fraction of it
+  pulseRate: 2.2, // radians per second
+};
+
+/** A weapon's rarity, 0 to 3 (3 = legendary), indexing AURA.colors; null for things without an aura. */
+export function rarity(id: WeaponId): number | null {
+  const def = WEAPONS[id];
+  if (id === 'fists' || def.category === 'vehicle') return null;
+  return def.category === 'legendary' ? 3 : def.tier;
+}
+
 /** Thrown weapon physics. */
 /** The SENTRY gun as the simulation sees it. Its model (render/models.ts) is built to these numbers. */
 export const SENTRY = {
