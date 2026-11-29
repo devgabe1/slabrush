@@ -68,6 +68,11 @@ export const BOT_SKILL: Record<BotLevel, BotSkill> = {
 /** Room limits and defaults for bots. */
 export const BOTS = {
   defaultLevel: 'medium' as BotLevel,
+  /**
+   * BOSS rooms have no bot difficulty to choose (the lobby hides it: the bots are teammates, and
+   * a boss's toughness comes from how many are on the team): bots there always play this well.
+   */
+  bossLevel: 'hard' as BotLevel,
   /** m: unarmed, a bot goes for weapons up to this far away (armed, only ones close by: `nearPickup`). */
   pickupRange: 40,
   nearPickup: 6,

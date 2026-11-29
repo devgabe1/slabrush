@@ -1,4 +1,5 @@
 import type { Vec3 } from '../core/vec';
+import type { BossMove } from '../config/boss';
 import type { WeaponId } from '../config/weapons';
 import type { BotBrain } from './bot';
 import type { BotKind, Surface } from './map';
@@ -148,6 +149,22 @@ export interface Player {
   stillT: number;
   alive: boolean;
   respawnTimer: number;
+  /**
+   * BOSS rooms: knocked down instead of killed. Seconds left before they bleed out
+   * (0 = on their feet). Downed, you crawl, cannot shoot and cannot be hurt; a
+   * teammate holding USE beside you picks you up (REVIVE in config/boss.ts).
+   */
+  downT: number;
+  /** Seconds a teammate has spent picking this downed player up (lost if they let go). */
+  reviveT: number;
+  /** Id of whoever is picking them up, -1 = nobody. */
+  reviveBy: number;
+  /**
+   * BOSS rooms: wind on this player (a gust, a tornado), in m/s² along x and z. The host
+   * sets it each tick (bossWind); pmove applies it; the snapshot carries it (SnapMe.wd), so
+   * a client predicts being blown about like anything else. Zero everywhere else.
+   */
+  wind: { x: number; z: number };
   weapons: (WeaponInst | null)[];
   active: number;
   /** Per weapon slot, so two dual-wielded weapons fire independently. */
@@ -213,7 +230,7 @@ export interface Projectile {
   hp?: number; // SENTRY: health it has left. Only sentry guns carry one.
 }
 
-export type KillCause = WeaponId | 'void' | 'throw' | 'zone' | 'left' | 'lava' | 'crush' | 'fire';
+export type KillCause = WeaponId | 'void' | 'throw' | 'zone' | 'left' | 'lava' | 'crush' | 'fire' | 'boss' | 'down'; // 'down': bled out, knocked down in a BOSS room
 
 /** Sudden-death zone: outside the circle hurts. */
 export interface Zone {
@@ -252,4 +269,11 @@ export type SimEvent =
   | { t: 'beam'; kind: 'grab' | 'drop' | 'fling'; player: number; victim: number; pos: Vec3 } // MONOLOGUE
   | { t: 'party'; pos: Vec3 } // a PINATA burst open
   | { t: 'shout'; player: number; origin: Vec3; dir: Vec3; power: number } // a HECKLER pulse (power 0..1)
-  | { t: 'shouted'; attacker: number; victim: number; power: number }; // someone caught in it: their aim is thrown about
+  | { t: 'shouted'; attacker: number; victim: number; power: number } // someone caught in it: their aim is thrown about
+  | { t: 'bosshit'; attacker: number; damage: number; pos: Vec3; weak: boolean } // BOSS rooms: someone hurt the boss (weak: on a weak spot)
+  /**
+   * BOSS rooms: what the boss did. windup: a move's warning starts (`move`); cast: it lets go; slam: its fists hit the
+   * floor; impact: a slab, drop or slag blob bursts (`radius`); fizzle: a slag blob cools off; stage: a new stage (`stage`); down: beaten.
+   */
+  | { t: 'boss'; kind: 'windup' | 'cast' | 'slam' | 'impact' | 'strike' | 'fizzle' | 'stage' | 'down' | 'toll' | 'geyser' | 'submerge' | 'emerge'; pos: Vec3; stage?: number; move?: BossMove; radius?: number } // strike: lightning; toll: the bell; submerge / emerge: a swimmer going down / coming up
+  | { t: 'revive'; kind: 'down' | 'up'; player: number; by: number; pos: Vec3 }; // BOSS rooms: knocked down, or picked up (by: who did it, -1 = the boss's next stage)

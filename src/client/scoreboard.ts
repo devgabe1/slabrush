@@ -21,6 +21,7 @@ export interface ScoreRow {
   deaths: number;
   /** TEAM matches: their side (0 RED, 1 BLUE). */
   team?: number;
+  damage?: number; // BOSS rooms: damage dealt to the boss
 }
 
 /**
@@ -64,17 +65,20 @@ export function matchRows(
 ): ScoreRow[] {
   const inRound = m.phase === 'playing' || m.phase === 'countdown';
   const team = m.mode === 'team';
+  const boss = m.mode === 'boss'; // (deaths counted on the host, as in TEAM; damage to the boss instead of kills)
   const rows = roster.map((p): ScoreRow => {
     const st = m.stats[p.id] ?? { kills: 0, deaths: 0, rounds: 0 };
     return {
       id: p.id, name: p.name, color: p.color, look: p.look, host: p.id === HOST_ID, me: p.id === localId, away: !!p.away,
-      alive: inRound && !team ? alive(p.id) ?? false : true,
+      alive: inRound && !team && !boss ? alive(p.id) ?? false : true,
       maps: m.mapWins[p.id] ?? 0, mapRounds: m.roundWins[p.id] ?? 0, rounds: st.rounds,
-      kills: st.kills + (team ? 0 : tally.kills(p.id)), deaths: st.deaths + (team ? 0 : tally.deaths(p.id)),
+      kills: st.kills + (team || boss ? 0 : tally.kills(p.id)), deaths: st.deaths + (team || boss ? 0 : tally.deaths(p.id)),
       ...(team ? { team: p.team ?? 0 } : {}),
+      ...(boss ? { damage: st.damage ?? 0 } : {}),
     };
   });
   if (team) return rows.sort((a, b) => (a.team ?? 0) - (b.team ?? 0) || b.kills - a.kills || a.deaths - b.deaths || a.id - b.id);
+  if (boss) return rows.sort((a, b) => (b.damage ?? 0) - (a.damage ?? 0) || a.deaths - b.deaths || a.id - b.id);
   return rows.sort((a, b) => b.maps - a.maps || b.mapRounds - a.mapRounds || b.rounds - a.rounds
     || b.kills - a.kills || a.deaths - b.deaths || a.id - b.id);
 }
