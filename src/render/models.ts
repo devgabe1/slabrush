@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildWounds, showWounds, type Wounds } from './wounds';
 import { PLAYER } from '../config/game';
 import { SENTRY, type WeaponId } from '../config/weapons';
@@ -2461,4 +2462,61 @@ export function animateCharacter(v: CharacterView, a: CharAnim, dt: number): voi
     v.legR.rotation.z += (0 - v.legR.rotation.z) * k;
     v.head.rotation.z += (-s * 0.15 - v.head.rotation.z) * k; // head kept level with the world
   }
+}
+
+// ------------------------------------------------------------ pickup aura
+
+/**
+ * A rarity aura around a weapon model: two shells just bigger than each of its
+ * parts, drawn from the inside only (BackSide), so they show as a rim around the
+ * weapon's outline and never over it. Each part grows by a fixed width on every
+ * side, not by a ratio, so a thin barrel gets the same line as a fat stock. Parts
+ * that share a parent are merged into one mesh per shell (one draw call), added to
+ * that parent so moving pieces (spinning barrels, bobbing hands) carry their aura
+ * along; a named part (animated on its own) gets its own shell. Translucent parts
+ * (glows, halos) are skipped. `inner` and `outer` are widths in the model's own
+ * units. Returns the two materials, for the renderer to pulse.
+ */
+export function buildAura(model: THREE.Object3D, color: number, inner: number, outer: number): THREE.MeshBasicMaterial[] {
+  const mats = [inner, outer].map(() => new THREE.MeshBasicMaterial({
+    color, transparent: true, depthWrite: false, side: THREE.BackSide,
+  }));
+  const meshes: THREE.Mesh[] = [];
+  model.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.visible || (m.material as THREE.Material).transparent) return;
+    meshes.push(m);
+  });
+  // Where each part's shell goes: under its parent, or under itself when it moves on its own.
+  const buckets = new Map<THREE.Object3D, { geo: THREE.BufferGeometry; m: THREE.Mesh }[]>();
+  for (const m of meshes) {
+    const own = !!m.name;
+    const host = own ? m : m.parent!;
+    if (!buckets.has(host)) buckets.set(host, []);
+    buckets.get(host)!.push({ geo: m.geometry, m });
+  }
+  const size = new THREE.Vector3(), centre = new THREE.Vector3(), box = new THREE.Box3();
+  for (const [host, parts] of buckets) {
+    mats.forEach((mat, layer) => {
+      const width = layer === 0 ? inner : outer;
+      const geos = parts.map(({ geo, m }) => {
+        const g = new THREE.BufferGeometry().setAttribute('position', geo.getAttribute('position').clone());
+        if (geo.index) g.setIndex(geo.index.clone());
+        g.computeBoundingBox();
+        box.copy(g.boundingBox!).getSize(size);
+        box.getCenter(centre);
+        g.translate(-centre.x, -centre.y, -centre.z);
+        // Each axis grows by `width` on both sides (flat shapes too: a sliver of a line).
+        g.scale(...(size.toArray().map((s) => (Math.max(s, 1e-3) + width * 2) / Math.max(s, 1e-3)) as [number, number, number]));
+        g.translate(centre.x, centre.y, centre.z);
+        if (host !== m) { m.updateMatrix(); g.applyMatrix4(m.matrix); }
+        return g.index ? g.toNonIndexed() : g;
+      });
+      const shell = new THREE.Mesh(mergeGeometries(geos, false)!, mat);
+      shell.name = 'aura';
+      shell.renderOrder = 1; // after the opaque weapon, so the rim blends over the world behind it
+      host.add(shell);
+    });
+  }
+  return mats;
 }

@@ -1,13 +1,13 @@
 // Weapon behaviour tests + balance table: `npm run test:weapons`.
 import { AIM, BIKE, BROOM, DT, PLAYER, RULES_PRACTICE } from '../src/config/game';
 import { generateMap, pickMapSize } from '../src/maps/generator';
-import { LEGENDARIES, LEGENDARY_CHANCE, SENTRY, TRAPS, WEAPON_TIERS, WEAPONS, type WeaponId } from '../src/config/weapons';
+import { AURA, LEGENDARIES, LEGENDARY_CHANCE, SENTRY, TRAPS, WEAPON_TIERS, WEAPONS, rarity, type WeaponId } from '../src/config/weapons';
 import { World } from '../src/sim/world';
 import { MOVE } from '../src/config/movement';
 import { v3, type Vec3 } from '../src/core/vec';
 import { THEMES } from '../src/maps/themes';
 import { FACES, LEGS, TORSOS, cleanLook } from '../src/config/looks';
-import { ARM_COUNT, LOOK_COUNTS, MOUTH_OPEN, animateMouth, buildCharacter, buildProjectileModel, buildViewArm, buildWeaponModel } from '../src/render/models';
+import { ARM_COUNT, LOOK_COUNTS, MOUTH_OPEN, animateMouth, buildCharacter, buildAura, buildProjectileModel, buildViewArm, buildWeaponModel } from '../src/render/models';
 import { WOUND_STAGES, showWounds } from '../src/render/wounds';
 import { mouthOpenFor } from '../src/audio/voice';
 import * as THREE from 'three';
@@ -76,6 +76,24 @@ check('every weapon but the legendaries is in exactly one tier', WEAPON_TIERS.fl
     if (WEAPONS[id].kind === 'projectile' && buildProjectileModel(id).children.length < 1) bad += id + '(proj) ';
   }
   check('every weapon has its own model', !bad, bad);
+  // The rarity aura: every weapon (not vehicles) gets a rim in its rarity's colour, a little bigger than the model.
+  let noAura = '';
+  for (const id of ALL) {
+    const r = rarity(id);
+    if (WEAPONS[id].category === 'vehicle') { if (r !== null) noAura += id + '(vehicle) '; continue; }
+    if (r === null || !(r in AURA.colors)) { noAura += id + '(rarity) '; continue; }
+    const m = buildWeaponModel(id);
+    const plain = new THREE.Box3().setFromObject(m);
+    const mats = buildAura(m, AURA.colors[r], AURA.inner, AURA.outer);
+    const shells: THREE.Mesh[] = [];
+    m.traverse((o) => { if (o.name === 'aura') shells.push(o as THREE.Mesh); });
+    const ringed = new THREE.Box3().setFromObject(m);
+    const finite = shells.every((s) => (s.geometry.getAttribute('position').array as Float32Array).every(Number.isFinite));
+    if (mats.length !== 2 || mats[0].color.getHex() !== AURA.colors[r] || !shells.length || !finite
+      || !ringed.containsBox(plain) || ringed.max.x - plain.max.x > AURA.outer * 4) noAura += id + ' ';
+  }
+  check('every weapon has a rarity aura around its outline', !noAura, noAura);
+  check('legendaries glow purple, like their pillar', rarity('monologue') === 3 && rarity('rivet') === 0 && rarity('needle') === 2);
   const names = new Set(ALL.map((id) => WEAPONS[id].name));
   check('names are unique and fit the HUD', names.size === TOTAL && ALL.every((id) => WEAPONS[id].name.length <= 9));
 }
