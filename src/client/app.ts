@@ -130,6 +130,12 @@ export class App {
     this.hud = new Hud(document.getElementById('hud')!, this.settings);
     this.menus = new Menus(document.getElementById('menu')!, this.settings, LOCAL_MODE, {
       onPractice: () => this.startPractice(),
+      songInfo: () => this.music.current,
+      onSong: (act, ref) => {
+        if (act === 'next') this.music.next();
+        else if (act === 'prev') this.music.previous();
+        else if (ref) this.music.play(ref);
+      },
       onLab: (seed, players) => this.startLab(seed, players),
       onParkour: (id) => this.startParkour(id),
       onRestartRun: () => {
@@ -301,6 +307,7 @@ export class App {
     this.renderer.setFov(this.settings.fov);
     this.sfx.setVolume(this.settings.volume);
     this.music.setVolume(this.settings.volume * this.settings.musicVolume);
+    this.music.setTaste({ liked: this.settings.likedSongs, blocked: this.settings.blockedSongs, favouritesOnly: this.settings.favouritesOnly });
     this.voice?.setMode(this.settings.voice);
     this.voice?.setDevice(this.settings.micDevice);
     this.voice?.setVolume(this.settings.voiceVolume);
@@ -682,6 +689,7 @@ export class App {
     requestAnimationFrame(this.frame);
     this.update();
     this.syncMusic();
+    this.menus.tickSong();
     const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     const s = this.session;
