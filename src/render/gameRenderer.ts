@@ -529,9 +529,10 @@ export class GameRenderer {
 
   /**
    * Blow a player's model apart. The pieces and the head stay on the ground for
-   * the rest of the round. Returns the floor height used (-Infinity over the void).
+   * the rest of the round, or for `life` seconds when one is given (TEAM matches).
+   * Returns the floor height used (-Infinity over the void).
    */
-  spawnCorpse(p: Player, voidDeath: boolean, headVel: Vec3 | null = null, keepHead = true): number {
+  spawnCorpse(p: Player, voidDeath: boolean, headVel: Vec3 | null = null, keepHead = true, life = Infinity): number {
     let view = this.chars.get(p.id);
     if (!view) {
       view = buildCharacter(p.color, p.look);
@@ -542,7 +543,7 @@ export class GameRenderer {
     // past online), and land on the real floor under it, even if they died in mid-air.
     const at = view.root.position;
     const floorY = voidDeath ? -Infinity : this.floorBelow(at.x, at.y, at.z);
-    const corpse = this.fx.newCorpse();
+    const corpse = this.fx.newCorpse(life);
     view.root.visible = true;
     view.root.updateMatrixWorld(true);
     const head = view.head;
