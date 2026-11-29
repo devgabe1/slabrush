@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { AIM, BIKE, PLAYER } from '../config/game';
-import { SENTRY, WEAPONS, type WeaponId } from '../config/weapons';
+import { AURA, SENTRY, WEAPONS, rarity, type WeaponId } from '../config/weapons';
 import type { SimView } from '../net/session';
 import { HOLD_CENTRE, aimDir, isDual } from '../sim/game';
 import { specialIn } from '../sim/pmove';
@@ -11,7 +11,7 @@ import type { Player } from '../sim/types';
 import { Effects } from './effects';
 import { MapExtras } from './mapExtras';
 import { buildMapMesh, buildSolidMesh } from './mapMesh';
-import { animateCharacter, animateJetHammer, animateKiOrb, animateKiPickup, animateBike, animateSixSeven, buildCharacter, buildProjectileModel, buildTank, buildWeaponModel, flatMat, setLabel, type CharacterView } from './models';
+import { animateCharacter, animateJetHammer, animateKiOrb, animateKiPickup, animateBike, animateSixSeven, buildAura, buildCharacter, buildProjectileModel, buildTank, buildWeaponModel, flatMat, setLabel, type CharacterView } from './models';
 import { RetroPass, type RetroMode } from './retroPass';
 import { makeMaterials, setAnisotropy } from './textures';
 import { ViewModel } from './viewmodel';
@@ -21,6 +21,7 @@ interface PickupView {
   model: THREE.Group;
   base: THREE.Mesh;
   pillar: THREE.Mesh | null; // legendaries: a column of light, visible from across the map
+  aura: THREE.MeshBasicMaterial[]; // the rarity rim around its outline (inner, outer); empty for vehicles
 }
 
 export interface ViewState {
@@ -807,7 +808,10 @@ export class GameRenderer {
       if (!v) {
         const group = new THREE.Group();
         const model = buildWeaponModel(pk.weapon.type);
-        model.scale.setScalar(WEAPONS[pk.weapon.type].category === 'vehicle' ? 1 : 1.5); // a broom is big enough as it is
+        const scale = WEAPONS[pk.weapon.type].category === 'vehicle' ? 1 : 1.5; // a broom is big enough as it is
+        model.scale.setScalar(scale);
+        const tier = rarity(pk.weapon.type);
+        const aura = tier === null ? [] : buildAura(model, AURA.colors[tier], AURA.inner / scale, AURA.outer / scale);
         const legendary = WEAPONS[pk.weapon.type].category === 'legendary';
         const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, 0.5), legendary
           ? new THREE.MeshBasicMaterial({ color: 0xc88aff }) : flatMat(0xe8c63a));
@@ -822,7 +826,7 @@ export class GameRenderer {
           group.add(pillar);
         }
         this.scene.add(group);
-        this.pickupViews.set(pk.id, (v = { group, model, base, pillar }));
+        this.pickupViews.set(pk.id, (v = { group, model, base, pillar, aura }));
       }
       v.group.position.set(
         lerp3(pk.prevPos.x, pk.pos.x, alpha), lerp3(pk.prevPos.y, pk.pos.y, alpha), lerp3(pk.prevPos.z, pk.pos.z, alpha),
@@ -831,6 +835,13 @@ export class GameRenderer {
       if (v.pillar) {
         v.pillar.visible = v.base.visible;
         (v.pillar.material as THREE.MeshBasicMaterial).opacity = 0.16 + Math.sin(this.time * 3 + pk.id) * 0.06;
+      }
+      // The aura shows while it can be picked up (as the base does) and breathes gently.
+      if (v.aura.length) {
+        const breath = 1 + Math.sin(this.time * AURA.pulseRate + pk.id) * AURA.pulse;
+        v.aura[0].opacity = v.base.visible ? AURA.innerOpacity * breath : 0;
+        v.aura[1].opacity = v.base.visible ? AURA.outerOpacity * breath : 0;
+        v.aura[0].visible = v.aura[1].visible = v.base.visible;
       }
       animateKiPickup(v.model, this.time + pk.id); // (only does anything for a KI BLAST)
       // SIX SEVEN: two separate hands, so an empty one is laid flat (tipped over like other
