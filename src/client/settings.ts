@@ -4,6 +4,7 @@ import { cleanLook, randomLook, type Look } from '../config/looks';
 import { keyboardLockSupported } from './fullscreen';
 import { DEFAULT_LANG, LANGS, t, type Lang } from '../core/i18n';
 import { MUSIC } from '../config/music';
+import { cleanSongIds } from '../audio/composer';
 
 /**
  * Shift is crouch / slide. Ctrl is a plain crouch (never slides), bound by
@@ -39,6 +40,10 @@ export interface Settings {
   volume: number;
   /** The soundtrack, 0..1, on top of the master volume (0 = no music). */
   musicVolume: number;
+  /** The jukebox: songs liked and songs never to play again (song numbers such as "B-482913"), and favourites-only play. */
+  likedSongs: string[];
+  blockedSongs: string[];
+  favouritesOnly: boolean;
   retro: 'off' | 'dither' | 'crt'; // final-pass filter
   shake: number; // screen shake multiplier, 0 = none
   crosshair: 'cross' | 'dot' | 'circle';
@@ -71,6 +76,9 @@ export const DEFAULT_SETTINGS: Settings = {
   renderScale: 0.5,
   volume: 0.7,
   musicVolume: MUSIC.volume,
+  likedSongs: [],
+  blockedSongs: [],
+  favouritesOnly: false,
   retro: 'dither',
   shake: 1,
   crosshair: 'cross',
@@ -118,6 +126,9 @@ export function loadSettings(): Settings {
       keys: { ...s.keys, ...(raw.keys ?? {}) },
       turn: { ...s.turn, ...(raw.turn ?? {}) },
     });
+    s.likedSongs = cleanSongIds(s.likedSongs);
+    s.blockedSongs = cleanSongIds(s.blockedSongs);
+    s.favouritesOnly = s.favouritesOnly === true;
   } catch {
     /* corrupted or unavailable storage: fall back to defaults */
   }
