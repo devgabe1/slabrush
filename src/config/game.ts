@@ -148,6 +148,8 @@ export const TEAM = {
   colors: [0xe8503a, 0x3aa6e8], // every player wears their side's colour (PLAYER_COLORS[0] and [1])
   /** A respawn picks among the spawn points at least this share as far from the nearest enemy as the safest one. */
   spawnSlack: 0.75,
+  /** s a body's remains stay on the ground before they shrink away (respawns would otherwise pile them up). */
+  bodyLife: 5,
 };
 
 /** Match structure and pacing. */

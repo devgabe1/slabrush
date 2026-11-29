@@ -1089,18 +1089,20 @@ export class App {
             // Parkour: no head flying off, no watching it roll. You just die there (your remains stay)
             // and are back on your checkpoint.
             const parkour = s instanceof ParkourSession || !!s.match?.race;
+            // TEAM matches respawn everyone all match long: bodies clear away after a few seconds.
+            const life = s.match?.mode === 'team' ? TEAM.bodyLife : Infinity;
             if (e.victim === me && parkour) {
-              this.renderer.spawnCorpse(victim, inVoid, null, true);
+              this.renderer.spawnCorpse(victim, inVoid, null, true, life);
               this.hud.damage(60);
             } else if (e.victim === me) {
               // It is us: the camera becomes the head. The body still blows apart, minus the head we are looking out of.
-              const floorY = this.renderer.spawnCorpse(victim, inVoid, null, false);
+              const floorY = this.renderer.spawnCorpse(victim, inVoid, null, false, life);
               this.renderer.startHeadCam(this.renderer.camera.position, away, victim.vel, floorY, this.input.yaw, this.input.pitch);
               this.hud.damage(80);
             } else {
               const len = Math.hypot(away.x, away.z) || 1;
               const hv = { x: (away.x / len) * 3.5 + victim.vel.x * 0.4, y: 6.5, z: (away.z / len) * 3.5 + victim.vel.z * 0.4 };
-              this.renderer.spawnCorpse(victim, inVoid, Math.hypot(away.x, away.z) > 0.01 ? hv : null, true);
+              this.renderer.spawnCorpse(victim, inVoid, Math.hypot(away.x, away.z) > 0.01 ? hv : null, true, life);
             }
           }
           this.sfx.play('death', e.victim === me ? null : e.pos);
