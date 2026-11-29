@@ -14,6 +14,8 @@ import { loadMaps } from './myMaps';
 import { formatTime, loadRecords } from '../net/parkourSession';
 import { ACTION_LABELS, DEFAULT_SETTINGS, keyLabel, saveSettings, type Action, type Settings } from './settings';
 import { LANGS, LANG_NAMES, getLang, setLang, t, type Lang } from '../core/i18n';
+import { SONG_LIST_MAX, parseSongId, type SongRef } from '../audio/composer';
+import type { SongInfo } from '../audio/music';
 
 export type Screen = 'inventory' | 'name' | 'main' | 'create' | 'join' | 'lab' | 'labgen' | 'labbuild' | 'parkour' | 'character' | 'busy' | 'message' | 'lobby' | 'pause' | 'settings' | null;
 
@@ -38,6 +40,9 @@ export interface MenuCallbacks {
   onSettingsChanged(): void;
   onLanguage(): void; // the interface language changed: the HUD relabels itself
   onClick(): void; // UI sound + audio unlock
+  /** The jukebox: the song playing (null between songs), and its buttons. */
+  songInfo(): SongInfo | null;
+  onSong(act: 'next' | 'prev' | 'play', ref?: SongRef): void;
   /** Map lab, building your own: a new map, one of yours (saved or a file), and what to do with the one being edited. */
   onNewMap(kind: MapKind): void;
   onOpenMap(f: MapFile): void;
@@ -110,6 +115,14 @@ const speaker = (muted: boolean) => `<svg viewBox="0 0 16 16" aria-hidden="true"
   ? '<path d="M10.5 5.5l4 5M14.5 5.5l-4 5" stroke="currentColor" stroke-width="1.6"/>'
   : '<rect x="10.5" y="6.5" width="1.6" height="3"/><rect x="12.8" y="4.5" width="1.6" height="7"/>'}</svg>`;
 
+/** The jukebox's description of a song: its key, mode, tempo and metre. */
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const METER: Record<number, string> = { 16: '4/4', 14: '7/8', 12: '3/4' };
+const modeLabel = (m: string): string => ({
+  aeolian: t('AEOLIAN'), phrygian: t('PHRYGIAN'), dorian: t('DORIAN'), harmonic: t('HARMONIC MINOR'), phrygianDominant: t('PHRYGIAN DOMINANT'),
+} as Record<string, string>)[m] ?? m.toUpperCase();
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const css = (color: number) => '#' + color.toString(16).padStart(6, '0');
 
@@ -135,6 +148,9 @@ export class Menus {
   private volOpen = false;
   /** The volume before MUTE, for UNMUTE to bring back. */
   private unmuted = 0.7;
+  /** The jukebox: the song it shows (redrawn when another starts), and whether its liked list is open. */
+  private songShown = '';
+  private favOpen = false;
   /** The map being built in the map lab (null when not editing), what it still lacks, and a word on the last action. */
   editing: MapFile | null = null;
   editProblem = '';
@@ -168,6 +184,11 @@ export class Menus {
     root.addEventListener('click', (e) => this.click(e));
     root.addEventListener('toggle', (e) => { const d = e.target as HTMLElement; if (d.matches?.('details.keys')) this.keysOpen = (d as HTMLDetailsElement).open; }, true);
     root.addEventListener('input', (e) => this.input(e));
+    root.addEventListener('toggle', (e) => { const d = e.target as HTMLElement; if (d.matches?.('details.favs')) this.favOpen = (d as HTMLDetailsElement).open; }, true);
+    // The jukebox's song number box: Enter plays it.
+    root.addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).matches?.('[data-songid]') && e.key === 'Enter') { e.preventDefault(); this.playTyped(); }
+    });
     root.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.target as HTMLElement).id === 'code') this.join();
       if (e.key === 'Enter' && (e.target as HTMLElement).id === 'seed') this.openLab();
@@ -357,7 +378,79 @@ export class Menus {
         ${row('volume', t('Volume'), s.volume)}
         ${row('musicVolume', t('Music volume'), s.musicVolume)}
         <button data-act="mute">${s.volume === 0 ? t('UNMUTE') : t('MUTE')}</button>
+        ${this.jukeboxHtml()}
       </div>` : ''}`;
+  }
+
+  // ------------------------------------------------------------ jukebox
+  // In the main menu's sound panel and in the pause menu: what is playing,
+  // PREV / NEXT, LIKE and NEVER AGAIN, a song number to play, and the liked songs.
+
+  private jukeboxHtml(): string {
+    return `<div class="jukebox" data-jukebox>${this.jukeboxInner()}</div>`;
+  }
+
+  private jukeboxInner(): string {
+    const s = this.settings, song = this.cb.songInfo();
+    this.songShown = song?.id ?? '';
+    const off = s.musicVolume === 0 || s.volume === 0;
+    const liked = !!song && s.likedSongs.includes(song.id);
+    const info = song
+      ? `${NOTE_NAMES[song.root % 12]} ${modeLabel(song.mode)} · ${song.bpm} BPM · ${METER[song.steps] ?? ''} · ${song.mood === 'match' ? t('BATTLE') : t('MENU')}`
+      : '';
+    const favs = s.likedSongs.map((id) =>
+      `<div class="fav"><button data-song="${id}" class="${song?.id === id ? 'on' : ''}">${id}</button><button data-unlike="${id}" title="${t('Remove')}" aria-label="${t('Remove')}">X</button></div>`).join('');
+    return `<h3>${t('MUSIC')}</h3>
+      <div class="np"><b>${song ? song.id : off ? t('MUSIC OFF') : t('NEXT SONG SOON')}</b><span data-songtime>${song ? `${clock(song.elapsed)} / ${clock(song.length)}` : ''}</span></div>
+      ${song ? `<div class="songinfo">${info}</div>` : ''}
+      <div class="jbtns">
+        <button data-act="songprev" ${off ? 'disabled' : ''}>${t('PREV')}</button>
+        <button data-act="songlike" class="${liked ? 'on' : ''}" ${song ? '' : 'disabled'}>${liked ? t('LIKED') : t('LIKE')}</button>
+        <button data-act="songblock" ${song ? '' : 'disabled'}>${t('NEVER AGAIN')}</button>
+        <button data-act="songnext" ${off ? 'disabled' : ''}>${t('NEXT')}</button>
+      </div>
+      <div class="songpick"><input type="text" data-songid maxlength="10" spellcheck="false" autocomplete="off" placeholder="B-123456" aria-label="${t('Song number')}"><button data-act="songplay" ${off ? 'disabled' : ''}>${t('PLAY SONG')}</button></div>
+      <label class="check"><input type="checkbox" data-favonly ${s.favouritesOnly ? 'checked' : ''}> ${t('Liked songs only')}</label>
+      <details class="favs" ${this.favOpen ? 'open' : ''}><summary>${t('LIKED SONGS ({n})', { n: s.likedSongs.length })}</summary>
+        ${favs || `<p class="note">${t('None yet: press LIKE while a song plays.')}</p>`}
+      </details>
+      ${s.blockedSongs.length ? `<div class="blocked"><span>${t('{n} songs blocked', { n: s.blockedSongs.length })}</span><button data-act="songunblock">${t('UNBLOCK ALL')}</button></div>` : ''}`;
+  }
+
+  /** Redraw the jukebox, keeping a song number being typed. */
+  private refreshJukebox(): void {
+    for (const el of this.root.querySelectorAll('[data-jukebox]')) {
+      const box = el.querySelector('[data-songid]') as HTMLInputElement | null;
+      const typed = box?.value ?? '', focused = !!box && document.activeElement === box;
+      el.innerHTML = this.jukeboxInner();
+      const nb = el.querySelector('[data-songid]') as HTMLInputElement | null;
+      if (nb) { nb.value = typed; if (focused) nb.focus(); }
+    }
+  }
+
+  /** Every frame (from the app): a new song redraws the jukebox; otherwise only its clock moves. */
+  tickSong(): void {
+    const el = this.root.querySelector('[data-jukebox]');
+    if (!el) return;
+    const song = this.cb.songInfo();
+    if ((song?.id ?? '') !== this.songShown) { this.refreshJukebox(); return; }
+    const time = el.querySelector('[data-songtime]');
+    const text = song ? `${clock(song.elapsed)} / ${clock(song.length)}` : '';
+    if (time && time.textContent !== text) time.textContent = text;
+  }
+
+  private playTyped(): void {
+    const box = this.root.querySelector('[data-songid]') as HTMLInputElement | null;
+    if (!box) return;
+    const ref = parseSongId(box.value);
+    if (!ref) {
+      box.classList.remove('need');
+      void box.offsetWidth; // (restart the shake)
+      box.classList.add('need');
+      return;
+    }
+    box.value = '';
+    this.cb.onSong('play', ref);
   }
 
   /** Redraw only the sound button and its panel, inside their box (redrawing the box would replay its entrance). */
@@ -602,6 +695,7 @@ export class Menus {
       ${this.online && this.isHost && this.inMatch ? `<button data-act="hostpause">${this.matchPaused ? `${t('RESUME MATCH')} <small>${t('for everyone')}</small>` : `${t('PAUSE MATCH')} <small>${t('for everyone')}</small>`}</button>` : ''}
       <button data-act="settings">${t('SETTINGS')}</button>
       <button data-act="quit">${this.testing ? t('BACK TO THE EDITOR') : quit}</button>
+      ${this.jukeboxHtml()}
       <details class="keys" ${this.keysOpen ? 'open' : ''}><summary>${t('CONTROLS')}</summary>
         ${this.lab ? labKeys(this.settings.keys) : this.parkour ? parkourTips(this.settings.keys) : this.controls()}
       </details>
@@ -857,6 +951,13 @@ export class Menus {
       if (el) el.innerHTML = this.roomsHtml();
       return;
     }
+    if (t0.dataset.song) { const ref = parseSongId(t0.dataset.song); if (ref) this.cb.onSong('play', ref); return; }
+    if (t0.dataset.unlike) {
+      this.settings.likedSongs = this.settings.likedSongs.filter((x) => x !== t0.dataset.unlike);
+      this.changed();
+      this.refreshJukebox();
+      return;
+    }
     const bind = t0.dataset.bind as Action | undefined;
     if (bind) {
       this.rebinding = bind;
@@ -866,6 +967,31 @@ export class Menus {
     switch (t0.dataset.act) {
       case 'lang': this.setLanguage(getLang() === 'pt' ? 'en' : 'pt'); break;
       case 'vol': this.volOpen = !this.volOpen; this.refreshVolume(); break;
+      case 'songprev': this.cb.onSong('prev'); break;
+      case 'songnext': this.cb.onSong('next'); break;
+      case 'songplay': this.playTyped(); break;
+      case 'songlike': {
+        const id = this.cb.songInfo()?.id;
+        if (!id) break;
+        const s = this.settings;
+        s.likedSongs = s.likedSongs.includes(id) ? s.likedSongs.filter((x) => x !== id) : [...s.likedSongs, id].slice(-SONG_LIST_MAX);
+        this.changed();
+        this.refreshJukebox();
+        break;
+      }
+      case 'songblock': {
+        // Never again: off the liked list too, and on to the next song now.
+        const id = this.cb.songInfo()?.id;
+        if (!id) break;
+        const s = this.settings;
+        s.likedSongs = s.likedSongs.filter((x) => x !== id);
+        s.blockedSongs = [...s.blockedSongs.filter((x) => x !== id), id].slice(-SONG_LIST_MAX);
+        this.changed();
+        this.cb.onSong('next');
+        this.refreshJukebox();
+        break;
+      }
+      case 'songunblock': this.settings.blockedSongs = []; this.changed(); this.refreshJukebox(); break;
       case 'mute':
         if (this.settings.volume > 0) { this.unmuted = this.settings.volume; this.settings.volume = 0; }
         else this.settings.volume = this.unmuted > 0 ? this.unmuted : 0.7;
@@ -948,6 +1074,8 @@ export class Menus {
   private input(e: Event): void {
     const t0 = e.target as HTMLInputElement;
     if (t0.id === 'nick') { t0.classList.remove('need'); return; }
+    if (t0.dataset.songid !== undefined) { t0.classList.remove('need'); return; }
+    if (t0.dataset.favonly !== undefined) { this.settings.favouritesOnly = t0.checked; this.changed(); return; }
     if (t0.id === 'mapname') { this.cb.onMapName(t0.value); return; }
     if (t0.id === 'mapfile') { const file = t0.files?.[0]; if (file) this.cb.onImportMap(file); t0.value = ''; return; }
     if (t0.id === 'code') {

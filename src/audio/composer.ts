@@ -494,3 +494,61 @@ export class Composer {
     return m === 6 ? off + 1 : off - down;
   }
 }
+
+// ---------------------------------------------------------- song numbers
+//
+// A song is its mood and its seed, so it can be named, saved and played again:
+// "B-482913" is a battle song, "M-007341" a menu song. Seeds run from 1 to
+// SONG_MAX, a million songs of each kind.
+
+export const SONG_MAX = 999999;
+/** How many liked or blocked songs the settings keep. */
+export const SONG_LIST_MAX = 300;
+
+export interface SongRef { mood: Mood; seed: number }
+
+export const songId = (mood: Mood, seed: number): string => `${mood === 'match' ? 'B' : 'M'}-${String(seed).padStart(6, '0')}`;
+
+/** Read a song number as typed ("B-482913", "b 482913", "m7341"); null if it is not one. */
+export function parseSongId(text: unknown): SongRef | null {
+  if (typeof text !== 'string') return null;
+  const m = /^\s*([BMbm])\s*-?\s*(\d{1,6})\s*$/.exec(text);
+  if (!m) return null;
+  const seed = Number(m[2]);
+  if (seed < 1 || seed > SONG_MAX) return null;
+  return { mood: m[1].toUpperCase() === 'B' ? 'match' : 'menu', seed };
+}
+
+/** A saved list of song numbers, as stored settings bring it: only real ids, written the one way, once each. */
+export function cleanSongIds(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const out = new Set<string>();
+  for (const x of list) {
+    const r = parseSongId(x);
+    if (r) out.add(songId(r.mood, r.seed));
+    if (out.size >= SONG_LIST_MAX) break;
+  }
+  return [...out];
+}
+
+/** The player's taste: songs liked, songs never to play again, and whether to play only the liked ones. */
+export interface SongFilter { liked: readonly string[]; blocked: readonly string[]; favouritesOnly: boolean }
+
+/**
+ * Choose the next song of a mood. Never a blocked one. With FAVOURITES ONLY on
+ * (and some liked songs of this kind), one of those, not the one just heard if
+ * there is another. `random` is 0..1 (Math.random live; the tests pass their own).
+ */
+export function pickSong(mood: Mood, filter: SongFilter, random: () => number, last?: string): number {
+  const blocked = new Set(filter.blocked);
+  if (filter.favouritesOnly) {
+    const liked = filter.liked.map(parseSongId).filter((r): r is SongRef => !!r && r.mood === mood && !blocked.has(songId(r.mood, r.seed)));
+    const fresh = liked.length > 1 ? liked.filter((r) => songId(r.mood, r.seed) !== last) : liked;
+    if (fresh.length) return fresh[Math.floor(random() * fresh.length)].seed;
+  }
+  for (let i = 0; i < 100; i++) {
+    const seed = 1 + Math.floor(random() * SONG_MAX);
+    if (!blocked.has(songId(mood, seed))) return seed;
+  }
+  return 1 + Math.floor(random() * SONG_MAX); // (a hundred blocked draws in a row cannot happen with SONG_LIST_MAX blocks)
+}

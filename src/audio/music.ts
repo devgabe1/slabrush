@@ -1,5 +1,5 @@
 import { MUSIC } from '../config/music';
-import { Composer, type Bar, type Mood, type MusicNote } from './composer';
+import { Composer, pickSong, songId, type Bar, type Mood, type MusicNote, type SongFilter, type SongRef } from './composer';
 import { loudness } from './sfx';
 
 // The soundtrack's synth: plays the bars the composer writes (composer.ts).
@@ -23,6 +23,23 @@ import { loudness } from './sfx';
 
 export type MusicMood = Mood | 'off';
 
+/** The song playing, for the jukebox. */
+export interface SongInfo {
+  id: string;
+  mood: Mood;
+  /** The tonic as a MIDI note, the mode's name (a key of MODES), tempo and sixteenths per bar. */
+  root: number;
+  mode: string;
+  bpm: number;
+  steps: number;
+  /** Seconds: how long the song is, and how far into it we are. */
+  length: number;
+  elapsed: number;
+}
+
+/** How many songs back PREV can go. */
+const HISTORY = 50;
+
 interface Chain {
   gain: GainNode;
   rhythm: { open: GainNode; mute: GainNode; pan: number }[];
@@ -44,7 +61,14 @@ export class Music {
   private level: GainNode | null = null;
   private volume: number = MUSIC.volume;
   private mood: MusicMood = 'off';
-  private song: { composer: Composer; chain: Chain } | null = null;
+  private song: { composer: Composer; chain: Chain; id: string; start: number } | null = null;
+  /** The player's likes and blocks (from the settings). */
+  private taste: SongFilter = { liked: [], blocked: [], favouritesOnly: false };
+  /** Songs heard, oldest first, and where in that list we are (PREV steps back, NEXT forward again). */
+  private history: SongRef[] = [];
+  private at = -1;
+  /** A song asked for (PLAY, PREV, NEXT through the history): it starts at the next tick. */
+  private queued: SongRef | null = null;
   /** When the next bar starts, and (between songs) when the next song may start: audio clock seconds. */
   private nextAt = 0;
   private waitUntil = 0;
@@ -53,8 +77,6 @@ export class Music {
   private noiseBuf!: AudioBuffer;
   private impulse!: AudioBuffer;
   private curve!: Float32Array<ArrayBuffer>;
-  /** Picks each song's seed. The music is client-side only, so no peer needs to agree with it. */
-  private seed = (Math.random() * 0x100000000) >>> 0;
 
   /** Plug into the game's audio context (after the first click unlocked it) and start the scheduler. */
   attach(ctx: AudioContext): void {
@@ -111,7 +133,64 @@ export class Music {
     if (!ctx) return;
     if (this.song) this.fadeOut(this.song.chain, ctx.currentTime, MUSIC.fade);
     this.song = null;
+    this.queued = null;
     this.waitUntil = ctx.currentTime + 0.4;
+  }
+
+  setTaste(f: SongFilter): void { this.taste = f; }
+
+  /** The song playing now, or null between songs (and before the first click, or with the music off). */
+  get current(): SongInfo | null {
+    const s = this.song, ctx = this.ctx;
+    if (!s || !ctx) return null;
+    const c = s.composer;
+    return {
+      id: s.id, mood: c.mood, root: c.root, mode: c.modeName, bpm: c.bpm, steps: c.steps,
+      length: c.length, elapsed: Math.max(0, Math.min(c.length, ctx.currentTime - s.start)),
+    };
+  }
+
+  /** Play this song now, whatever the mood (until the mood changes or it ends). */
+  play(ref: SongRef): void {
+    this.remember(ref);
+    this.cut(ref);
+  }
+
+  /** The next song now: forward through the history after PREV, otherwise a new one. */
+  next(): void {
+    if (this.at < this.history.length - 1) this.cut(this.history[++this.at]);
+    else this.cut(null);
+  }
+
+  /** The song before this one; well into a song (over 5 s), this one again from the start. */
+  previous(): void {
+    const back = this.song && this.ctx && this.ctx.currentTime - this.song.start > 5 ? 0 : 1;
+    // Songs blocked since they were heard are passed over.
+    const blocked = new Set(this.taste.blocked);
+    const ok = (i: number) => !!this.history[i] && !blocked.has(songId(this.history[i].mood, this.history[i].seed));
+    let i = this.at - back;
+    while (i >= 0 && !ok(i)) i--;
+    if (i < 0) return;
+    this.at = i;
+    this.cut(this.history[i]);
+  }
+
+  /** Add a song to the history, after the one we are at (dropping any we had stepped back past). */
+  private remember(ref: SongRef): void {
+    this.history = this.history.slice(0, this.at + 1);
+    this.history.push(ref);
+    if (this.history.length > HISTORY) this.history.shift();
+    this.at = this.history.length - 1;
+  }
+
+  /** Stop what is playing (fading it out) and start `ref`, or a new song of the mood, straight away. */
+  private cut(ref: SongRef | null): void {
+    const ctx = this.ctx;
+    if (!ctx || this.mood === 'off') return;
+    if (this.song) this.fadeOut(this.song.chain, ctx.currentTime, 0.5);
+    this.song = null;
+    this.queued = ref;
+    this.waitUntil = ctx.currentTime + 0.2;
   }
 
   dispose(): void {
@@ -127,7 +206,9 @@ export class Music {
     const ahead = now + 0.3 + (document.hidden ? 1.6 : 0);
     if (!this.song) {
       if (this.mood === 'off' || now < this.waitUntil) return;
-      this.startSong(this.mood, now + 0.1);
+      const ref = this.queued ?? this.newSong(this.mood);
+      this.queued = null;
+      this.startSong(ref, now + 0.1);
     }
     while (this.song && this.nextAt < ahead) {
       const bar = this.song.composer.nextBar();
@@ -146,13 +227,21 @@ export class Music {
     }
   }
 
-  private startSong(mood: Mood, at: number): void {
-    this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
-    const chain = this.buildChain(this.out, mood);
+  /** A song not asked for: chosen by the player's likes and blocks, and added to the history. */
+  private newSong(mood: Mood): SongRef {
+    const last = this.history[this.at];
+    // (Math.random: the music is client-side only, so no peer needs to agree with it.)
+    const ref = { mood, seed: pickSong(mood, this.taste, Math.random, last && songId(last.mood, last.seed)) };
+    this.remember(ref);
+    return ref;
+  }
+
+  private startSong(ref: SongRef, at: number): void {
+    const chain = this.buildChain(this.out, ref.mood);
     // Every song fades in, so the music never starts with a jump (the first click, a match starting).
     chain.gain.gain.setValueAtTime(0, at);
     chain.gain.gain.linearRampToValueAtTime(1, at + MUSIC.fadeIn);
-    this.song = { composer: new Composer(this.seed, mood), chain };
+    this.song = { composer: new Composer(ref.seed, ref.mood), chain, id: songId(ref.mood, ref.seed), start: at };
     this.nextAt = at;
   }
 

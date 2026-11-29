@@ -442,9 +442,29 @@ h1 { animation: titlepulse 3.5s ease-in-out infinite; }
 #menu .volbtn { width: 46px; height: 39px; padding: 5px; border: 3px solid var(--paper); background: #16140f; color: var(--paper); box-shadow: 4px 4px 0 #000a; cursor: pointer; }
 #menu .volbtn svg { display: block; width: 100%; height: 100%; }
 #menu .volbtn:hover, #menu .volbtn:focus-visible, #menu .volbtn.on { border-color: var(--accent); color: var(--accent); outline: none; }
-#menu .volpop { position: absolute; top: 48px; right: 0; width: 320px; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #16140fee; border: 3px solid var(--paper); box-shadow: 6px 6px 0 #000a; }
+#menu .volpop { position: absolute; top: 48px; right: 0; width: 360px; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #16140fee; border: 3px solid var(--paper); box-shadow: 6px 6px 0 #000a; }
 #menu .volpop .row span { width: auto; white-space: nowrap; }
 #menu .volpop button { text-align: center; padding: 6px 10px; }
+#menu .volpop { max-height: calc(100vh - 90px); overflow-y: auto; }
+/* The jukebox (sound panel and pause menu): now playing, its buttons, a song number to play, the liked songs. */
+.jukebox { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 8px; border-top: 2px dashed #f2ead333; text-align: left; }
+.jukebox h3 { margin: 0; font: bold 12px var(--mono); letter-spacing: 2px; opacity: 0.8; }
+.jukebox .np { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.jukebox .np b { font: 22px var(--display); letter-spacing: 2px; color: var(--accent); }
+.jukebox .np span, .jukebox .songinfo { font: 12px var(--mono); opacity: 0.85; }
+.jukebox .jbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.jukebox button { text-align: center; padding: 6px 8px; font-size: 13px; }
+.jukebox button.on { background: var(--accent); color: #16140f; }
+.jukebox button:disabled { opacity: 0.4; cursor: default; }
+.jukebox .songpick { display: flex; gap: 6px; }
+.jukebox .songpick input { flex: 1; min-width: 0; background: #000; border: 2px solid var(--paper); padding: 5px 8px; font: 14px var(--mono); text-transform: uppercase; }
+.jukebox .songpick input.need { border-color: var(--hot); animation: nudge 0.25s; }
+.jukebox .check { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.jukebox .check input { accent-color: var(--accent); }
+.jukebox details summary { cursor: pointer; font: bold 12px var(--mono); letter-spacing: 1px; }
+.jukebox .fav { display: flex; gap: 6px; margin-top: 4px; }
+.jukebox .fav button:first-child { flex: 1; font-family: var(--mono); letter-spacing: 1px; }
+.jukebox .blocked { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; opacity: 0.85; }
 #menu .me .mic { font-size: 14px; padding: 5px 10px; border-style: dashed; }
 .namepanel input.need { border-color: var(--hot); animation: nudge 0.25s; }
 @keyframes nudge { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }

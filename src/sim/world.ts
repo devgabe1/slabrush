@@ -36,6 +36,8 @@ export interface Trace {
   allSolid: boolean;
   surface: Surface;
   brush: Brush | null; // what was hit (or what we started inside of)
+  /** Set when the start is embedded in a brush: move `dist` along `n` to clear its nearest face. */
+  pushOut?: { n: Vec3; dist: number } | null;
 }
 
 /** Hull is kept this far from surfaces so floating point error never lets it leak through. */
@@ -68,10 +70,9 @@ function makeBrush(s: Solid): Brush {
     { nx: 0, ny: 0, nz: -1, d: -min.z },
   ];
   if (s.plan) {
-    // A convex footprint: top and bottom, then one plane per edge. For a counter-clockwise
-    // edge from a to b the outside is (b.z - a.z, a.x - b.x) (the right-hand side as seen from above).
-    planes.length = 0;
-    planes.push({ nx: 0, ny: 1, nz: 0, d: max.y }, { nx: 0, ny: -1, nz: 0, d: -min.y });
+    // A convex footprint keeps the six axial planes (the box round it, which the swept
+    // hull needs: a box against a polygon can be separated along an axis) and adds one
+    // plane per edge. For a counter-clockwise edge from a to b the outside is (b.z - a.z, a.x - b.x).
     const pl = s.plan;
     for (let i = 0; i < pl.length; i++) {
       const a = pl[i], b = pl[(i + 1) % pl.length];
@@ -201,6 +202,9 @@ function clipToBrush(b: Brush, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, t
   let clip: Plane | null = null;
   let startOut = false;
   let getOut = false;
+  // The plane we are deepest outside of (or least inside of): the way out of an embedded start.
+  let near = -Infinity;
+  let nearPlane: Plane | null = null;
 
   for (const p of b.planes) {
     // Push the plane out by the hull's support point (Minkowski sum).
@@ -212,6 +216,7 @@ function clipToBrush(b: Brush, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, t
     const d2 = end.x * p.nx + end.y * p.ny + end.z * p.nz - dist;
 
     if (d2 > 0) getOut = true;
+    if (d1 > near) { near = d1; nearPlane = p; }
     if (d1 > 0) startOut = true;
     // Entirely in front of this plane: the move cannot touch the brush.
     if (d1 > 0 && (d2 >= EPS || d2 >= d1)) return;
@@ -231,7 +236,11 @@ function clipToBrush(b: Brush, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, t
   if (!startOut) {
     tr.startSolid = true;
     if (!tr.brush || b.mover) tr.brush = b; // prefer reporting the mover we are stuck in
-    if (!getOut) { tr.allSolid = true; tr.fraction = 0; }
+    if (!getOut) {
+      tr.allSolid = true; tr.fraction = 0;
+      // Embedded: the least-deep way out is across the nearest face, by just enough to clear it.
+      if (nearPlane && !tr.pushOut) tr.pushOut = { n: { x: nearPlane.nx, y: nearPlane.ny, z: nearPlane.nz }, dist: EPS - near };
+    }
     return;
   }
   if (enterFrac < leaveFrac && enterFrac > -1 && enterFrac < tr.fraction && clip) {

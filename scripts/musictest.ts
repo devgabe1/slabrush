@@ -2,7 +2,8 @@
 // is read song by song, without sound: every song must end, keep its notes
 // inside its bars and its instruments' ranges, be heavy on guitar in battle,
 // and never turn into a loop (the whole point of composing it live).
-import { Composer, type Bar, type Mood } from '../src/audio/composer';
+import { Composer, SONG_LIST_MAX, SONG_MAX, cleanSongIds, parseSongId, pickSong, songId, type Bar, type Mood } from '../src/audio/composer';
+import { Rng } from '../src/core/rng';
 import { MUSIC } from '../src/config/music';
 
 let failed = 0;
@@ -91,6 +92,40 @@ for (const mood of ['match', 'menu'] as const) {
   check('the same seed writes the same song', x === y);
   const keys = new Set(SEEDS.map((s) => { const c = new Composer(s, 'match'); return `${c.root}|${c.modeName}`; }));
   check('songs use many keys and modes', keys.size >= 10, `${keys.size} combinations`);
+}
+
+// The jukebox: song numbers, and choosing songs by the player's likes and blocks.
+{
+  const id = songId('match', 482913), menu = songId('menu', 7341);
+  check('song numbers name the kind and the seed', id === 'B-482913' && menu === 'M-007341', `${id} ${menu}`);
+  const back = parseSongId(id), loose = parseSongId(' m 7341 ');
+  check('a song number reads back to its song', back?.mood === 'match' && back.seed === 482913 && loose?.mood === 'menu' && loose.seed === 7341);
+  const bad = ['', 'X-123', 'B-0', `B-${SONG_MAX + 1}`, 'B-1234567', 'B--5', 42, null, 'B-12a'];
+  check('anything else is not a song number', bad.every((x) => parseSongId(x) === null));
+  const cleaned = cleanSongIds(['b-5', 'B-000005', 'junk', 7, 'M-9', 'B-0']);
+  check('saved lists keep only real song numbers, once each', JSON.stringify(cleaned) === JSON.stringify(['B-000005', 'M-000009']), cleaned.join(','));
+  check('saved lists are capped', cleanSongIds(Array.from({ length: 1000 }, (_, i) => `B-${i + 1}`)).length === SONG_LIST_MAX);
+  check('a saved list that is not a list is empty', cleanSongIds('B-1').length === 0 && cleanSongIds(undefined).length === 0);
+
+  const rng = new Rng(9);
+  // A tiny random source that keeps landing on the same few seeds, so blocks really get in the way.
+  const few = () => [0.1, 0.1, 0.5, 0.1, 0.9][Math.floor(rng.next() * 5)];
+  const blocked = [songId('match', 1 + Math.floor(0.1 * SONG_MAX)), songId('match', 1 + Math.floor(0.5 * SONG_MAX))];
+  let hitBlocked = 0;
+  for (let i = 0; i < 200; i++) if (blocked.includes(songId('match', pickSong('match', { liked: [], blocked, favouritesOnly: false }, few)))) hitBlocked++;
+  check('a blocked song is never chosen', hitBlocked === 0, `${hitBlocked} times`);
+
+  const liked = ['B-000111', 'B-000222', 'M-000333', 'B-000444'];
+  const taste = { liked, blocked: ['B-000444'], favouritesOnly: true };
+  const picks = new Set(Array.from({ length: 200 }, () => songId('match', pickSong('match', taste, () => rng.next(), 'B-000111'))));
+  check('favourites only plays liked songs of that kind, not blocked ones, not the one just heard',
+    [...picks].every((p) => p === 'B-000222'), [...picks].join(','));
+  const menuPick = pickSong('menu', taste, () => rng.next());
+  check('favourites only with one liked song of a kind plays it', menuPick === 333, String(menuPick));
+  const none = pickSong('menu', { liked: ['B-000111'], blocked: [], favouritesOnly: true }, () => rng.next());
+  check('favourites only with no liked song of that kind plays a new one', none >= 1 && none <= SONG_MAX);
+  const off = new Set(Array.from({ length: 50 }, () => pickSong('match', { ...taste, favouritesOnly: false }, () => rng.next())));
+  check('with favourites only off, songs are new', off.size > 40, `${off.size} different`);
 }
 
 if (failed) {
