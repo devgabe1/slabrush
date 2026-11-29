@@ -3,9 +3,13 @@
 // check that every decoration a file brings goes through.
 import { MapEditor, type Aim } from '../src/maps/editor';
 import { cleanMapFile, LIMITS } from '../src/maps/mapFile';
-import { PROPS, PROP_KINDS, propBlocks, variantFor } from '../src/maps/props';
-import { playSolids } from '../src/sim/map';
+import { PROPS, PROP_KINDS, propBlocks, variantFor, type PropKind } from '../src/maps/props';
+import { playSolids, box, type MapDef } from '../src/sim/map';
 import { World } from '../src/sim/world';
+import { makePlayer } from '../src/sim/game';
+import { pmove } from '../src/sim/pmove';
+import { DT } from '../src/config/game';
+import { BTN, emptyCmd, type InputCmd, type Player } from '../src/sim/types';
 import * as THREE from 'three';
 import { buildProps } from '../src/render/props';
 import { setLang } from '../src/core/i18n';
@@ -166,6 +170,58 @@ const kindOf = (ed: MapEditor, label: string) => {
   const blank = MapEditor.blank('battle', 'T').map;
   check('a map with no decorations gives back its own solids, unchanged', playSolids(blank) === blank.solids);
   check('every floor decoration in the catalogue is solid, the wall ones are not', PROP_KINDS.every((k) => propBlocks(k) === (PROPS[k].mount === 'floor' && k !== 'rug')));
+}
+
+// ------------------------------------------------------------ moving against decorations
+// A player on the floor, walking. Yaw pi with moveF 1 walks +z; yaw -pi/2 with moveF 1 walks +x.
+{
+  const world = (props: { kind: PropKind; x: number; z: number }[], wall: boolean) => {
+    const solids = [box(-20, -1, -20, 20, 0, 20, 'concrete')];
+    if (wall) solids.push(box(1.0, 0, -20, 1.5, 5, 20, 'concrete'));
+    return new World(playSolids({ solids, props: props.map((q) => ({ kind: q.kind, pos: { x: q.x, y: 0, z: q.z }, yaw: 0, variant: 0 })) } as MapDef), []);
+  };
+  const player = (x: number, z: number): Player => {
+    const p = makePlayer(1, 'T', 0);
+    p.pos = { x, y: 0.5, z };
+    return p;
+  };
+  let tick = 0;
+  const settle = (p: Player, w: World) => { for (let i = 0; i < 30; i++) pmove(p, emptyCmd(), w, DT, tick++); };
+  const walk = (p: Player, w: World, frames: number, cmd: Partial<InputCmd>) => {
+    for (let i = 0; i < frames; i++) pmove(p, { ...emptyCmd(), ...cmd }, w, DT, tick++);
+  };
+
+  // Jump with the player pressed against a statue or bench: the ground check must still find the floor.
+  for (const kind of ['statue', 'bench'] as PropKind[]) {
+    const w = world([{ kind, x: 0, z: 0 }], false);
+    const p = player(-3, 0);
+    settle(p, w);
+    walk(p, w, 120, { moveF: 1, yaw: -Math.PI / 2 }); // walks into it and stops
+    let peak = p.pos.y;
+    for (let i = 0; i < 20; i++) {
+      pmove(p, { ...emptyCmd(), moveF: 1, yaw: -Math.PI / 2, buttons: BTN.JUMP }, w, DT, tick++);
+      peak = Math.max(peak, p.pos.y);
+    }
+    check(`jumping against a ${PROPS[kind].name.toLowerCase()} lifts the player`, peak > 0.8, `rose to ${peak.toFixed(2)} m, stopped at x ${p.pos.x.toFixed(2)}`);
+  }
+
+  // Sliding along a wall: straight along it, and into it at an angle, both get on.
+  const wallOnly = world([], true);
+  const flush = player(0.65, -2); // exactly touching the wall
+  settle(flush, wallOnly);
+  walk(flush, wallOnly, 150, { moveF: 1, yaw: Math.PI });
+  check('a player flush against a wall can walk along it', flush.pos.z > 15, `reached z ${flush.pos.z.toFixed(2)}`);
+  const slant = player(0.65, -2);
+  settle(slant, wallOnly);
+  walk(slant, wallOnly, 150, { moveF: 1, moveR: -0.3, yaw: Math.PI }); // forward, pressing into the wall
+  check('a player walking into a wall at an angle slides along it', slant.pos.z > 15, `reached z ${slant.pos.z.toFixed(2)}`);
+
+  // A statue with room beside it (a gap wider than the player) does not trap a slide along the wall.
+  const clear = world([{ kind: 'statue', x: -0.5, z: 3 }], true);
+  const past = player(0.65, -2);
+  settle(past, clear);
+  walk(past, clear, 200, { moveF: 1, yaw: Math.PI });
+  check('a statue with room beside it, along a wall, is passed', past.pos.z > 8, `reached z ${past.pos.z.toFixed(2)}`);
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : '\nall tests passed');

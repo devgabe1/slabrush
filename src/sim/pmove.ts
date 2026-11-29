@@ -751,10 +751,18 @@ function slideMove(world: World, pos: Vec3, vel: Vec3, maxs: Vec3, dt: number, g
   if (ground) planes.push(ground);
   let timeLeft = dt;
   let bumped = false;
+  let freed = false; // an embedded start is pushed out once; if that fails too, we are truly wedged
   const cv = v3();
 
   for (let bump = 0; bump < 4; bump++) {
-    const tr = world.traceBox(pos, vma(pos, vel, timeLeft), MINS, maxs);
+    let tr = world.traceBox(pos, vma(pos, vel, timeLeft), MINS, maxs);
+    if (tr.allSolid && tr.pushOut && !freed) {
+      // Embedded in a face (a float-level overlap, or a hull that was pushed into a wall or decoration): step out of it.
+      freed = true;
+      const o = tr.pushOut;
+      pos.x += o.n.x * o.dist; pos.y += o.n.y * o.dist; pos.z += o.n.z * o.dist;
+      tr = world.traceBox(pos, vma(pos, vel, timeLeft), MINS, maxs);
+    }
     if (tr.allSolid) { vel.y = 0; return true; }
     if (tr.fraction > 0) vset(pos, tr.end);
     if (tr.fraction === 1) break;
