@@ -31,9 +31,13 @@ interface Wave { mesh: THREE.Mesh; origin: THREE.Vector3; dir: THREE.Vector3; t:
 /** Bodies kept on the ground at once (oldest go first). A round has at most six players. */
 const MAX_CORPSES = 14;
 
-/** A piece of a body on the ground (or still flying). Kept until the round ends. */
+/** s a body takes to shrink away at the end of its life (when it has one). */
+const BODY_SHRINK = 0.5;
+
+/** A piece of a body on the ground (or still flying). Kept until the round ends, or its body's life runs out. */
 interface Remain {
   obj: THREE.Object3D;
+  scale0: THREE.Vector3; // its size when it came off, to shrink from
   vel: THREE.Vector3;
   spin: THREE.Vector3;
   floorY: number;
@@ -56,6 +60,8 @@ export class Effects {
   private flashes: Flash[] = [];
   private remains: Remain[] = [];
   private corpses: number[] = [];
+  /** Seconds left for the bodies that do not stay for the whole round (TEAM matches). */
+  private corpseLife = new Map<number, number>();
   private nextCorpse = 1;
 
   constructor(private scene: THREE.Scene) {}
@@ -70,6 +76,7 @@ export class Effects {
     this.flashes = [];
     this.remains = [];
     this.corpses = [];
+    this.corpseLife.clear();
   }
 
   burst(pos: Vec3, color: number, count: number, speed: number, life = 0.5, size = 0.07, gravity = 14): void {
@@ -140,7 +147,8 @@ export class Effects {
   /** Detach a body part and send it tumbling. */
   // ------------------------------------------------------------ remains
   // Body parts stay where they land for the rest of the round (they are
-  // simulated until they come to rest, then left alone). Only the newest
+  // simulated until they come to rest, then left alone), or, in TEAM matches,
+  // for TEAM.bodyLife seconds (see newCorpse). Only the newest
   // MAX_CORPSES bodies are kept, so a practice range full of respawning
   // dummies cannot pile up forever.
 
@@ -151,7 +159,7 @@ export class Effects {
     src.matrixWorld.decompose(mesh.position, mesh.quaternion, mesh.scale);
     this.scene.add(mesh);
     const spin = new THREE.Vector3(Math.random() * 10 - 5, Math.random() * 10 - 5, Math.random() * 10 - 5);
-    this.remains.push({ obj: mesh, vel, spin, floorY, corpse, head: false, rest: false });
+    this.remains.push({ obj: mesh, scale0: mesh.scale.clone(), vel, spin, floorY, corpse, head: false, rest: false });
   }
 
   /**
@@ -164,23 +172,38 @@ export class Effects {
     src.matrixWorld.decompose(obj.position, obj.quaternion, obj.scale);
     obj.visible = true;
     this.scene.add(obj);
-    this.remains.push({ obj, vel, spin, floorY, corpse, head: true, rest: false });
+    this.remains.push({ obj, scale0: obj.scale.clone(), vel, spin, floorY, corpse, head: true, rest: false });
   }
 
-  /** Start a new body; drops the oldest one if there are too many. Returns its id. */
-  newCorpse(): number {
+  /**
+   * Start a new body; drops the oldest one if there are too many. With a `life` (s),
+   * the body shrinks away and is gone that long after it fell. Returns its id.
+   */
+  newCorpse(life = Infinity): number {
     const id = this.nextCorpse++;
     this.corpses.push(id);
-    while (this.corpses.length > MAX_CORPSES) {
-      const old = this.corpses.shift()!;
-      this.remains = this.remains.filter((r) => (r.corpse === old ? (this.scene.remove(r.obj), false) : true));
-    }
+    if (life < Infinity) this.corpseLife.set(id, life);
+    while (this.corpses.length > MAX_CORPSES) this.dropCorpse(this.corpses[0]);
     return id;
   }
 
+  private dropCorpse(id: number): void {
+    this.corpses = this.corpses.filter((c) => c !== id);
+    this.corpseLife.delete(id);
+    this.remains = this.remains.filter((r) => (r.corpse === id ? (this.scene.remove(r.obj), false) : true));
+  }
+
   private updateRemains(dt: number): void {
+    // Bodies with a life: count it down, shrink them over the last BODY_SHRINK seconds, then take them away.
+    for (const [id, left] of this.corpseLife) {
+      const now = left - dt;
+      if (now <= 0) { this.dropCorpse(id); continue; }
+      this.corpseLife.set(id, now);
+    }
     for (let i = this.remains.length - 1; i >= 0; i--) {
       const r = this.remains[i];
+      const left = this.corpseLife.get(r.corpse);
+      if (left !== undefined && left < BODY_SHRINK) r.obj.scale.copy(r.scale0).multiplyScalar(left / BODY_SHRINK);
       if (r.rest) continue;
       const o = r.obj;
       r.vel.y -= 20 * dt;
