@@ -33,8 +33,8 @@ A room plays one of three modes, picked when it is created or in the lobby: **BA
 standing, no respawns), **TEAM** (RED against BLUE with respawns and no friendly fire; the first team to
 50 kills wins, or the team ahead after 10 minutes) or **PARKOUR** (a race over the obstacle courses).
 TEAM matches are played on hand-built maps, each a mirror image so neither side is favoured:
-**ARCADE SKYLINE** (neon rooftops over a highway canyon) and **FROSTFANG FJORD** (Viking longhouses
-across a frozen lake).
+**BLOSSOM SHRINE** (temple halls across a koi pond in a spring garden) and **FROSTFANG FJORD**
+(Viking longhouses across a frozen lake).
 
 Rules, controls and map-making are explained in the game's menus.
 
