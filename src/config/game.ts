@@ -92,6 +92,8 @@ export interface Rules {
   pickupRespawn: number;
   lagCompensation: boolean;
   zone: ZoneRules | null;
+  /** BOSS rooms: what would kill a player knocks them down instead, for a teammate to pick up (REVIVE). */
+  downed?: boolean;
 }
 
 /** Offline practice range rules. */
@@ -137,6 +139,22 @@ export const RULES_TEAM: Rules = {
   botRespawnDelay: 3,
   respawnPickups: true,
   pickupRespawn: 15,
+  lagCompensation: true,
+  zone: null,
+};
+
+/**
+ * BOSS rooms: everyone on one side against a giant (config/boss.ts). What would kill you
+ * knocks you down for a teammate to pick up; bleed out and you are out until the boss's
+ * next stage. Everyone down at once: the fight is lost and starts again. The weapon spots refill.
+ */
+export const RULES_BOSS: Rules = {
+  respawnPlayers: false,
+  respawnDelay: 0,
+  botRespawnDelay: 0,
+  downed: true,
+  respawnPickups: true,
+  pickupRespawn: 12,
   lagCompensation: true,
   zone: null,
 };

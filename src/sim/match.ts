@@ -1,3 +1,4 @@
+import type { BossId } from '../config/boss';
 import type { BotLevel } from '../config/bots';
 
 // Match structure shared by host and clients. The host owns and mutates it;
@@ -15,6 +16,10 @@ import type { BotLevel } from '../config/bots';
 // TEAM rooms play one long round on one map: RED against BLUE, everyone coming
 // back after a death (countdown -> playing -> matchEnd). The first side to
 // TEAM.killsToWin kills wins; at TEAM.timeLimit, the side ahead.
+//
+// BOSS rooms fight one boss in its arena, everyone on one side (countdown ->
+// playing -> matchEnd). The fight is won when the boss falls; with the whole team
+// down at once it is lost, and starts again (roundEnd -> countdown -> playing).
 export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'roundEnd' | 'mapEnd' | 'matchEnd';
 
 export interface MatchState {
@@ -37,16 +42,29 @@ export interface MatchState {
   winTeam?: number;
   /** Running totals for the end-of-match scoreboard. */
   stats: Record<number, PlayerStats>;
-  /** 'battle' (absent): last one standing. 'parkour': a race over obstacle courses (see race.ts). 'team': RED against BLUE, first to TEAM.killsToWin. */
+  /** 'battle' (absent): last one standing. 'parkour': a race over obstacle courses (see race.ts). 'team': RED against BLUE, first to TEAM.killsToWin. 'boss': everyone against a boss. */
   mode?: GameMode;
   /** PARKOUR: the race being run. Each course is one round. */
   race?: RaceState;
+  /** BOSS: the fight. */
+  boss?: BossFight;
 }
 
-export type GameMode = 'battle' | 'parkour' | 'team';
+/** BOSS rooms: which boss is being fought, and how it went. */
+export interface BossFight {
+  id: BossId;
+  /** At the end: true = the boss was beaten. */
+  won?: boolean;
+  /** Fights lost so far (everyone down at once); each starts the boss over. */
+  tries?: number;
+  /** The gauntlet: the bosses still to come after this one, in order. */
+  queue?: BossId[];
+}
+
+export type GameMode = 'battle' | 'parkour' | 'team' | 'boss';
 
 /** A game mode that came from the network or storage: anything unknown is a battle. */
-export const cleanMode = (m: unknown): GameMode => (m === 'parkour' || m === 'team' ? m : 'battle');
+export const cleanMode = (m: unknown): GameMode => (m === 'parkour' || m === 'team' || m === 'boss' ? m : 'battle');
 
 /** PARKOUR: one runner's progress on the course being raced. */
 export interface RaceRunner {
@@ -71,6 +89,8 @@ export interface PlayerStats {
   kills: number;
   deaths: number;
   rounds: number; // rounds won across the whole match
+  /** BOSS: damage dealt to the boss. */
+  damage?: number;
 }
 
 export interface RosterPlayer {

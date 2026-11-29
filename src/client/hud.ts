@@ -1,3 +1,7 @@
+import { BOSSES, REVIVE } from '../config/boss';
+
+/** Seconds a new boss stage's name stays across the screen. */
+const STAGE_BANNER = 3;
 import { KILLMARK, MATCH, PLAYER, TEAM } from '../config/game';
 /** At or below this, the HP readout turns red and the screen edge throbs (30% of full). */
 const LOW_HP = PLAYER.maxHealth * 0.3;
@@ -94,25 +98,25 @@ export class Hud {
    * each row's head canvas (for the portraits) while open, or null when closed.
    * `match` = false in the practice range (only kills and deaths make sense there).
    */
-  tabBoard(open: boolean, title: string, rows: ScoreRow[], match: boolean, talking: (id: number) => boolean, roundsPerMap: number, team = false):
+  tabBoard(open: boolean, title: string, rows: ScoreRow[], match: boolean, talking: (id: number) => boolean, roundsPerMap: number, team = false, boss = false):
     { id: number; canvas: HTMLCanvasElement }[] | null {
     const el = this.el.tab;
     el.classList.toggle('on', open);
     if (!open) return null;
-    const sig = JSON.stringify([title, rows, match, team]);
+    const sig = JSON.stringify([title, rows, match, team, boss]);
     if (sig !== this.tabSig) {
       this.tabSig = sig;
       const pips = (n: number) => Array.from({ length: roundsPerMap }, (_, i) => `<u class="${i < n ? 'on' : ''}"></u>`).join('');
       const num = (v: number) => (match ? String(v) : '–');
       el.innerHTML = `<div class="tabpanel"><h3>${esc(title)}</h3><table>
-        <tr><th></th><th></th><th class="name">${t('PLAYER')}</th>${team ? `<th>${t('TEAM')}</th>` : `<th>${t('MAPS')}</th><th>${t('THIS MAP')}</th><th>${t('ROUNDS')}</th>`}<th>${t('KILLS')}</th><th>${t('DEATHS')}</th></tr>
+        <tr><th></th><th></th><th class="name">${t('PLAYER')}</th>${boss ? `<th>${t('DAMAGE')}</th>` : team ? `<th>${t('TEAM')}</th>` : `<th>${t('MAPS')}</th><th>${t('THIS MAP')}</th><th>${t('ROUNDS')}</th>`}${boss ? '' : `<th>${t('KILLS')}</th>`}<th>${t('DEATHS')}</th></tr>
         ${rows.map((r, n) => `<tr data-pid="${r.id}" class="${r.me ? 'me' : ''} ${r.alive ? '' : 'out'}">
           <td class="rank">${n + 1}</td>
           <td class="head"><canvas width="112" height="112" style="--c:${css(r.color)}"></canvas></td>
           <td class="name"><i style="background:${css(r.color)}"></i>${esc(r.name)}${r.host ? `<small>${t('host')}</small>` : ''}${r.me ? `<small>${t('you')}</small>` : ''}${r.away ? `<small class="tag-out">${t('away')}</small>` : r.alive ? '' : `<small class="tag-out">${t('out')}</small>`}<small class="tag-talk">${t('talking')}</small></td>
-          ${team ? `<td style="color:${css(TEAM.colors[r.team ?? 0])}">${t(TEAM.names[r.team ?? 0])}</td>` : `<td class="big">${num(r.maps)}</td>
+          ${boss ? `<td class="big">${r.damage ?? 0}</td>` : team ? `<td style="color:${css(TEAM.colors[r.team ?? 0])}">${t(TEAM.names[r.team ?? 0])}</td>` : `<td class="big">${num(r.maps)}</td>
           <td class="pips">${match ? pips(r.mapRounds) : '–'}</td>
-          <td>${num(r.rounds)}</td>`}<td${team ? ' class="big"' : ''}>${r.kills}</td><td>${r.deaths}</td></tr>`).join('')}
+          <td>${num(r.rounds)}</td>`}${boss ? '' : `<td${team ? ' class="big"' : ''}>${r.kills}</td>`}<td>${r.deaths}</td></tr>`).join('')}
       </table></div>`;
       this.tabCanvases.clear();
       el.querySelectorAll<HTMLElement>('tr[data-pid]').forEach((tr) => this.tabCanvases.set(Number(tr.dataset.pid), tr.querySelector('canvas')!));
@@ -383,6 +387,78 @@ export class Hud {
     return count;
   }
 
+  /** BOSS: the stage the bar last showed (-1: none yet), and how long the new stage's name stays up. */
+  private bossStage = -1;
+  private stageShow = 0;
+
+  /** BOSS: the boss's health bar and stage at the top, the countdown, and the result with everyone's damage. */
+  private updateBoss(dt: number, s: Session): number {
+    const m = s.match!, b = s.view.boss, fight = m.boss!;
+    const bossName = t(BOSSES[fight.id].name);
+    const label = `${t('BOSS')} · ${bossName}` + (s.kind === 'client' ? ` · ${s.ping} ms` : '');
+    if (this.el.mode.textContent !== label) this.el.mode.textContent = label;
+    if (this.el.racers.innerHTML) this.el.racers.innerHTML = '';
+    if (this.el.zone.textContent) this.el.zone.textContent = '';
+
+    // The bar: what is left of it, a notch at each stage's line, the stage it is in.
+    const left = b ? b.hp / b.maxHp : 1;
+    const stages = BOSSES[fight.id].stages;
+    const stage = b?.stage ?? 0;
+    const notches = stages.map((x) => `<s style="left:${(x * 100).toFixed(1)}%"></s>`).join('');
+    const pips = [0, ...stages].map((_, i) => `<u class="${i <= stage ? 'on' : ''}"></u>`).join('');
+    const scores = `<div class="bossbar ${b?.attack === 'down' ? 'down' : ''}"><span>${bossName}</span><em>${pips}</em>`
+      + `<div class="hp"><i style="width:${(left * 100).toFixed(1)}%"></i>${notches}</div></div>`;
+    if (scores !== this.scoreSig) { this.scoreSig = scores; this.el.scores.innerHTML = scores; this.el.scores.className = 'scores boss'; }
+
+    const key = `${m.phase}/${m.timer}`;
+    if (key !== this.phaseKey) { this.phaseKey = key; this.phaseLeft = m.timer; }
+    this.phaseLeft = Math.max(0, this.phaseLeft - dt);
+    // A new stage: its name across the screen for a few seconds.
+    if (stage !== this.bossStage) {
+      if (stage > this.bossStage && this.bossStage >= 0) this.stageShow = STAGE_BANNER;
+      this.bossStage = stage;
+    }
+    this.stageShow = Math.max(0, this.stageShow - dt);
+    const stageName = t(BOSSES[fight.id].stageNames[stage] ?? '');
+    let banner = '';
+    let count = -1;
+    switch (m.phase) {
+      case 'countdown':
+        count = Math.ceil(this.phaseLeft);
+        banner = `<small>${t('BOSS')} — ${bossName} · ${t('STAGE {n}', { n: 1 })}: ${stageName}</small><span class="count">${count || t('GO')}</span>`;
+        break;
+      case 'playing':
+        if (this.stageShow > 0 && b?.attack !== 'down') banner = `<small>${t('STAGE {n}', { n: stage + 1 })}</small>${stageName}`;
+        break;
+      case 'roundEnd':
+        banner = `${t('THE TEAM FELL')}<small>${t('trying again in {s}', { s: Math.ceil(this.phaseLeft) })} · ${t('attempt {n}', { n: (fight.tries ?? 0) + 1 })}</small>`;
+        break;
+      case 'mapEnd': // the gauntlet: one down, the next on its way
+        banner = `${t('BOSS DEFEATED')}<small>${t('next: {boss}', { boss: fight.queue?.length ? t(BOSSES[fight.queue[0]].name) : '' })}</small>`;
+        break;
+      case 'matchEnd':
+        banner = `${fight.won ? t('BOSS DEFEATED') : t('THE TEAM FELL')}<small>${(fight.tries ? `${t('attempt {n}', { n: fight.tries + 1 })} · ` : '') + t('back to the lobby in {s}', { s: Math.ceil(this.phaseLeft) })}</small>`;
+        break;
+    }
+    if (banner !== this.bannerSig) {
+      this.bannerSig = banner;
+      this.el.banner.innerHTML = banner;
+      this.el.banner.className = 'banner ' + m.phase;
+    }
+
+    let board = '';
+    if (m.phase === 'matchEnd') {
+      const rows = [...s.roster].sort((a, c) => (m.stats[c.id]?.damage ?? 0) - (m.stats[a.id]?.damage ?? 0));
+      board = `<table class="matchEnd"><tr><th></th><th>${t('DAMAGE')}</th><th>${t('DEATHS')}</th></tr>` + rows.map((p, n) => {
+        const st = m.stats[p.id] ?? { kills: 0, deaths: 0, rounds: 0 };
+        return `<tr class="${p.id === s.localId ? 'me' : ''}"><td><em>${n + 1}</em><i style="background:${css(p.color)}"></i>${esc(p.name)}</td>`
+          + `<td class="big">${st.damage ?? 0}</td><td>${st.deaths}</td></tr>`;
+      }).join('') + '</table>';
+    }
+    if (board !== this.boardSig) { this.boardSig = board; this.el.board.innerHTML = board; }
+    return count;
+  }
+
   /** Scoreboard, round banners, sudden-death warning. Returns the whole seconds left in a countdown (for beeps), else -1. */
   updateMatch(dt: number, s: Session, me: Player | undefined): number {
     const m = s.match;
@@ -393,6 +469,7 @@ export class Hud {
     }
     if (m.race) return this.updateRace(dt, s);
     if (m.mode === 'team') return this.updateTeam(dt, s);
+    if (m.mode === 'boss' && m.boss) return this.updateBoss(dt, s);
     this.el.mode.textContent = `${t('MAP')} ${m.mapNumber} · ${t('ROUND')} ${m.round}` + (s.kind === 'client' ? ` · ${s.ping} ms` : '');
 
     // --- scoreboard: maps taken (number) and rounds won on this map (pips) ---
@@ -477,7 +554,7 @@ export class Hud {
   }
 
   /** `waiting` = in the room but not in this round (joined mid-round): watching until the next one. */
-  update(dt: number, p: Player, sim: SimView, online: boolean, waiting = false): void {
+  update(dt: number, p: Player, sim: SimView, online: boolean, waiting = false, boss = false): void {
     this.el.hp.textContent = String(Math.max(0, Math.ceil(p.health)));
     this.el.hp.parentElement!.classList.toggle('low', p.health <= LOW_HP);
 
@@ -519,6 +596,13 @@ export class Hud {
     } else if (p.alive && held && held.ammo <= 0) {
       prompt = `${t('EMPTY')} — [${keyLabel(this.settings.keys.fire)}] ${t('or')} [${keyLabel(this.settings.keys.throw)}] ${t('to throw')}`;
     }
+    // BOSS rooms: a teammate down within reach: hold USE to pick them up (how far along, once started).
+    const fallen = p.alive && p.downT <= 0 ? sim.players.find((q) => q !== p && q.alive && q.downT > 0
+      && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y, q.pos.z - p.pos.z) <= REVIVE.reach) : undefined;
+    if (fallen) {
+      prompt = `[${keyLabel(this.settings.keys.use)}] ${t('hold to pick up {name}', { name: fallen.name })}`
+        + (fallen.reviveT > 0 ? ` ${Math.min(100, Math.round((fallen.reviveT / REVIVE.time) * 100))}%` : '');
+    }
     if (this.el.prompt.textContent !== prompt) this.el.prompt.textContent = prompt;
 
     // Caught in someone's beam: the screen frosts over and says whose.
@@ -530,7 +614,10 @@ export class Hud {
       this.el.held.classList.toggle('on', !!frozen);
     }
 
-    const dead = p.alive ? '' : waiting ? `${t('SPECTATING')}<small>${t('you join in from the next round')}</small>` : online ? `${t('ELIMINATED')}<small>${t('wait for the next round')}</small>` : `${t('YOU DIED')}<small>${t('respawning…')}</small>`;
+    const dead = p.alive && p.downT > 0
+      ? `${t('DOWN')}<small>${p.reviveT > 0 ? t('a teammate is picking you up…') : t('crawl to a teammate: they can pick you up')} · ${Math.ceil(p.downT)} s</small>`
+      : p.alive ? '' : boss && !waiting ? `${t('OUT')}<small>${t('back when the boss reaches its next stage')}</small>`
+      : waiting ? `${t('SPECTATING')}<small>${t('you join in from the next round')}</small>` : online ? `${t('ELIMINATED')}<small>${t('wait for the next round')}</small>` : `${t('YOU DIED')}<small>${t('respawning…')}</small>`;
     if (this.el.dead.dataset.h !== dead) { this.el.dead.dataset.h = dead; this.el.dead.innerHTML = dead; }
 
     if (this.hitTimer > 0 && (this.hitTimer -= dt) <= 0) this.el.hit.className = 'hitmarker';

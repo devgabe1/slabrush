@@ -17,6 +17,11 @@ import type { MapDef, Solid } from '../src/sim/map';
 import { WEAPONS } from '../src/config/weapons';
 import { emptyCmd, type InputCmd } from '../src/sim/types';
 import { TEAM_MAPS } from '../src/maps/teamMaps';
+import { BOSSES, type BossId } from '../src/config/boss';
+import { RULES_BOSS } from '../src/config/game';
+import { BOSS_ARENAS } from '../src/maps/bossArenas';
+import { bossAim } from '../src/sim/botBoss';
+import type { Player } from '../src/sim/types';
 
 let failed = 0;
 function check(name: string, ok: boolean, info = ''): void {
@@ -370,6 +375,130 @@ for (const tm of TEAM_MAPS) {
   }
   check(`TEAM ${tm.name}: bots cross the middle and fight`, kills >= 4 && crossed[0] && crossed[1], `kills=${kills} crossed=${crossed}`);
   check(`TEAM ${tm.name}: ...and the map itself kills few of them`, environment <= Math.max(2, kills / 4), `environment=${environment} of ${kills}`);
+}
+
+// ------------------------------------------------------------- BOSS rooms
+// Bots on the team fight the boss: aim at a weak spot they can hit, get out of what is
+// marked on the floor, jump what rolls along it, pick up teammates who are down.
+{
+  /** A boss fight: `bots` bots (level `level`) and, if `person`, a person (id 1) on the team; the boss holds back unless `free`. */
+  const bossFight = (kind: BossId, bots: number, level: BotLevel = 'hard', seed = 5, free = false, person = false) => {
+    const map = BOSS_ARENAS[kind].build(seed);
+    const sim = new GameSim(map, seed, RULES_BOSS);
+    if (person) sim.addPlayer(1, 'ME', 1, null, map.spawns[0], 0);
+    for (let i = 0; i < bots; i++) { sim.addPlayer(10 + i, `BOT${i}`, 2, null, map.spawns[(i * 2 + 1) % map.spawns.length], 0); sim.makeBot(10 + i, level); }
+    sim.startBoss(kind, BOSS_ARENAS[kind].boss.pos, BOSS_ARENAS[kind].boss.yaw, bots + (person ? 1 : 0));
+    if (!free) sim.boss!.cooldown = 1e9;
+    return sim;
+  };
+  const calm = (sim: GameSim) => { if (sim.boss!.attack === 'idle') sim.boss!.cooldown = 1e9; };
+  /** Run for `seconds`; `each` sees every tick's events (true: stop now). */
+  const brun = (sim: GameSim, seconds: number, each?: () => boolean) => {
+    for (let i = 0; i < seconds / DT; i++) {
+      sim.step();
+      const stop = each?.();
+      sim.events.length = 0;
+      if (stop) return;
+    }
+  };
+
+  // Its aim: the head (a weak spot) in front, not the core behind the FOUNDRY's plate; once the plate is off, a weak spot still.
+  {
+    const sim = bossFight('foundry', 0);
+    const b = sim.boss!;
+    const eye = v3(0, 1.62, -12);
+    const at = bossAim(sim.world, b, eye)!;
+    const part = (y: number) => BOSSES.foundry.parts.find((q) => Math.abs(b.pos.y + q.at[1] - y) < 0.05 && Math.abs(q.at[0]) < 0.01);
+    check('BOSS: a bot aims at the weak spot it can hit (the head, not the core behind the plate)', part(at.y)?.name === 'head', `aims at y ${f(at.y)}`);
+    b.stage = 2; b.hp = 1;
+    const bare = bossAim(sim.world, b, eye)!;
+    check('BOSS: with the plate gone it still aims at a weak spot', ['head', 'core'].includes(part(bare.y)?.name ?? ''), `aims at y ${f(bare.y)}`);
+  }
+
+  // It fights: a bot alone against a boss that holds back hurts it, a lot, from where it can.
+  for (const kind of ['foundry', 'stormwing'] as BossId[]) {
+    const sim = bossFight(kind, 1, 'hard', 7);
+    const hp0 = sim.boss!.hp;
+    brun(sim, 40, () => { calm(sim); return false; });
+    check(`BOSS ${kind}: a bot fights the boss`, sim.boss!.hp < hp0 * 0.9, `${hp0 - sim.boss!.hp} damage in 40 s`);
+  }
+
+  // Burning floor marked under it: it is off it before it burns.
+  {
+    const sim = bossFight('foundry', 1, 'medium', 3);
+    const bot = sim.getPlayer(10)!, b = sim.boss!;
+    brun(sim, 2);
+    (b as { attack: string }).attack = 'tiles'; b.attackT = 5; // (let go of it now)
+    sim.step();
+    // (marks lead a moving target: the one meant for it lies under it or just ahead)
+    const tile = b.hazards.find((h) => h.kind === 'tile' && Math.abs(h.x - bot.pos.x) <= h.size && Math.abs(h.z - bot.pos.z) <= h.size);
+    let burned = 0;
+    brun(sim, 4, () => { calm(sim); for (const e of sim.events) if (e.t === 'hit' && e.victim === bot.id) burned++; return false; });
+    check('BOSS: a bot gets off burning floor marked under it before it burns', !!tile && burned === 0, `${burned} burns`);
+  }
+
+  // A shockwave from a slam: it jumps it.
+  {
+    let hits = 0, slams = 0;
+    for (const seed of [1, 2, 3]) {
+      const sim = bossFight('foundry', 1, 'medium', seed);
+      brun(sim, 3, () => { calm(sim); return false; });
+      const b = sim.boss!;
+      b.yaw += Math.PI; // (its fists come down on the far side: only the shockwave reaches the bot)
+      (b as { attack: string }).attack = 'slam'; b.attackT = 5;
+      slams++;
+      brun(sim, 4, () => { calm(sim); for (const e of sim.events) if (e.t === 'hit' && e.victim === 10) hits++; return false; });
+    }
+    check('BOSS: a bot jumps the shockwave', hits === 0, `${hits} hits in ${slams} slams`);
+  }
+
+  // A person down: a bot comes and picks them up. A bot down: it crawls to a teammate.
+  {
+    const sim = bossFight('foundry', 1, 'medium', 4, false, true);
+    const me = sim.getPlayer(1)!, bot = sim.getPlayer(10)!;
+    (sim as unknown as { knockDown(v: Player, by: number): void }).knockDown(me, -1);
+    let up = false;
+    brun(sim, 15, () => { calm(sim); for (const e of sim.events) if (e.t === 'revive' && e.kind === 'up' && e.player === 1 && e.by === 10) up = true; return up; });
+    check('BOSS: a bot picks up a teammate who is down', up && me.downT === 0);
+    me.pos = v3(12, 0.02, 15); // (the person walks off a way first)
+    brun(sim, 0.5, () => { calm(sim); return false; });
+    (sim as unknown as { knockDown(v: Player, by: number): void }).knockDown(bot, -1);
+    const d0 = Math.hypot(bot.pos.x - me.pos.x, bot.pos.z - me.pos.z);
+    brun(sim, 3, () => { calm(sim); return false; });
+    check('BOSS: a bot that is down crawls to a teammate', Math.hypot(bot.pos.x - me.pos.x, bot.pos.z - me.pos.z) < d0 - 1, `${f(d0)} m -> ${f(Math.hypot(bot.pos.x - me.pos.x, bot.pos.z - me.pos.z))} m`);
+  }
+
+  // Lightning following a bot: it keeps moving, and gets out from under it once it locks.
+  {
+    let strikes = 0, hits = 0;
+    for (const seed of [1, 2, 3, 4]) {
+      const sim = bossFight('stormwing', 1, 'hard', seed);
+      const b = sim.boss!;
+      b.stage = 1; b.hp = Math.floor(b.maxHp * 0.5);
+      brun(sim, 4, () => { calm(sim); return false; });
+      (b as { attack: string }).attack = 'lightning'; b.attackT = 5;
+      sim.step();
+      b.hazards = b.hazards.filter((h) => h.kind !== 'bolt' || h === b.hazards.find((q) => q.kind === 'bolt')); // (one bolt)
+      brun(sim, 3, () => { calm(sim); for (const e of sim.events) { if (e.t === 'boss' && e.kind === 'strike') strikes++; if (e.t === 'hit' && e.victim === 10) hits++; } return false; });
+    }
+    check('BOSS: a bot mostly gets out from under the lightning', strikes === 4 && hits <= 1, `${hits} hit of ${strikes}`);
+  }
+
+  // A team of bots, the boss going all out: they can beat it (not always: they are not that good).
+  // (The FOUNDRY is tuned to be hard: bots, standing in for people, win now and then, not every time.)
+  for (const [kind, need] of [['foundry', 1], ['stormwing', 1], ['carillon', 1], ['tidecaller', 1]] as [BossId, number][]) {
+    let wins = 0, revives = 0;
+    const seeds = [1, 2, 3, 4];
+    for (const seed of seeds) {
+      const sim = bossFight(kind, 3, 'hard', seed, true);
+      brun(sim, 300, () => {
+        for (const e of sim.events) if (e.t === 'revive' && e.kind === 'up' && e.by >= 0) revives++;
+        return sim.boss!.hp <= 0 || !sim.players.some((p) => p.alive && p.downT <= 0);
+      });
+      if (sim.boss!.hp <= 0) wins++;
+    }
+    check(`BOSS ${kind}: a team of three HARD bots can beat it`, wins >= need, `${wins} of ${seeds.length}, ${revives} revives`);
+  }
 }
 
 console.log(failed ? `\n${failed} test(s) FAILED` : '\nall tests passed');

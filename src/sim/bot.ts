@@ -9,6 +9,8 @@ import { EDGE, navFor, type NavPoint } from './nav';
 import { HULL } from './pmove';
 import { BTN, allies, type InputCmd, type Pickup, type Player, type Zone } from './types';
 import type { World } from './world';
+import type { Boss } from './boss';
+import { bossAim, canRevive, crawlTo, dodge, fallenAlly, inDanger, mustDuck, mustJump, safeSpot, standOff, waveComing } from './botBoss';
 
 // Battle bots. A bot is an ordinary player whose InputCmds come from here
 // instead of from a keyboard: it moves with pmove, fires with the same
@@ -24,6 +26,11 @@ import type { World } from './world';
 //   5. fires once it has had time to react and the aim is on
 //   6. steers round walls, ledges and lava with a few short traces
 //
+// In a BOSS room (sim/botBoss.ts) there are no enemies among the players: its
+// target is the boss, aimed at the weak spot it can see, fought from a sensible
+// distance. Before anything else it gets out of whatever the boss has marked on
+// the floor, jumps what rolls along it, and picks up teammates who are down.
+//
 // To get anywhere it cannot simply walk straight to (round a wall, up to
 // another level) it follows a path over the map's navigation grid (sim/nav.ts),
 // looking where it is going. Walking itself is steered locally: the way it
@@ -38,7 +45,14 @@ export interface BotView {
   world: World;
   zone: Zone | null;
   map: MapDef;
+  /** BOSS rooms: the boss (null in every other mode). */
+  boss: Boss | null;
 }
+
+/** BotBrain.target while it is fighting the boss (player ids are never negative). */
+const BOSS_TARGET = -2;
+/** BOSS rooms: a weapon reaching less than this (m) does not count as armed: it goes on looking for a better one. */
+const BOSS_REACH = 16;
 
 /** A bot's own memory, kept on its Player between ticks. */
 export interface BotBrain {
@@ -80,6 +94,7 @@ export interface BotBrain {
   fireHeld: boolean; // last tick's triggers (left / only, right), to pull semi-automatics again
   fire2Held: boolean;
   aimHead: boolean; // going for the head (rolled now and then, by skill.headshots)
+  escape: Vec3 | null; // BOSS rooms: the safe spot it is running to, out of something marked on the floor
 }
 
 export function makeBrain(level: BotLevel, seed: number): BotBrain {
@@ -87,7 +102,7 @@ export function makeBrain(level: BotLevel, seed: number): BotBrain {
     level, skill: BOT_SKILL[level], rng: new Rng(seed),
     target: -1, seenT: 0, lostT: 0, lastSeen: null, errYaw: 0, errPitch: 0, wobYaw: 0, wobPitch: 0, wobT: 0, aimPt: null, burstT: 0, restT: 0, tapT: 0, path: null, pathI: 0, pathT: 0, pathTo: null, hurtBy: -1, hurtT: 0,
     strafeDir: 1, strafeT: 0, goalPickup: -1, goalT: 0, ignore: new Map(),
-    detourYaw: 0, detourT: 0, stuckFrom: v3(), lastSafe: v3(), side: 1, navT: 0, sideT: 0, stuckT: 0, fireHeld: false, fire2Held: false, aimHead: false,
+    detourYaw: 0, detourT: 0, stuckFrom: v3(), lastSafe: v3(), side: 1, navT: 0, sideT: 0, stuckT: 0, fireHeld: false, fire2Held: false, aimHead: false, escape: null,
   };
 }
 
@@ -213,6 +228,8 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
   const dual = dualOf(p);
   let def = held(p);
   const loaded = (slot: number) => { const w = p.weapons[slot]; return !!w && w.ammo > 0 && botCanUse(WEAPONS[w.type]); };
+  // (BOSS rooms: armed means armed with something that reaches the boss: a short-range gun is no use against it.)
+  const reaches = (slot: number) => !v.boss || botReach(WEAPONS[p.weapons[slot]!.type]) >= BOSS_REACH;
   if (!dual && p.runawaySlot < 0) {
     const cur = p.weapons[p.active];
     if (cur && !botCanUse(WEAPONS[cur.type])) {
@@ -220,21 +237,58 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
       if (!(p.prevButtons & BTN.THROW)) cmd.buttons |= BTN.THROW;
     } else if (!loaded(p.active) && loaded(p.active ^ 1) && !(p.prevButtons & BTN.SWAP)) {
       cmd.buttons |= BTN.SWAP;
+    } else if (v.boss && loaded(p.active) && !reaches(p.active) && loaded(p.active ^ 1) && reaches(p.active ^ 1) && !(p.prevButtons & BTN.SWAP)) {
+      cmd.buttons |= BTN.SWAP; // BOSS rooms: the one that reaches it
     } else if (cur && cur.ammo <= 0 && !targetSeen && !(p.prevButtons & BTN.THROW)) {
       cmd.buttons |= BTN.THROW; // empty: free the hand (in a fight it is thrown at them by pulling the trigger)
     }
     def = held(p);
   }
-  const armed = loaded(0) || loaded(1);
+  const armed = (loaded(0) && reaches(0)) || (loaded(1) && reaches(1));
   const freeHand = !p.weapons[0] || !p.weapons[1];
+
+  // ---- 2b. the boss (BOSS rooms): its target when there is no enemy among the players
+  const boss = v.boss && v.boss.hp > 0 ? v.boss : null;
+  const bossAt = boss && !target && p.downT <= 0 ? bossAim(v.world, boss, eye) : null;
+  if (bossAt) {
+    if (b.target !== BOSS_TARGET) {
+      // The first look at it is a rough one, as at anyone.
+      b.target = BOSS_TARGET;
+      b.seenT = 0;
+      b.errYaw = rng.range(-1, 1) * s.aimError;
+      b.errPitch = rng.range(-0.5, 0.5) * s.aimError;
+      b.aimPt = null;
+      b.burstT = 0;
+    }
+    b.seenT += DT;
+  } else if (b.target === BOSS_TARGET) b.target = -1;
 
   // ---- 3. where to go
   let goal: Vec3 | null = null;
   let wantDist = 0; // stop this far from the goal (fighting at range)
   let fighting = false;
+  let reviving: Player | null = null; // BOSS rooms: the teammate it is going to pick up
+  if (boss) {
+    if (p.downT > 0) {
+      goal = crawlTo(v.players, p); // down: to the nearest teammate on their feet
+    } else {
+      const ground = (x: number, y: number, z: number) => safeGround(v, x, y, z);
+      goal = dodge(boss, p, s.reaction, ground); // what is aimed at it: lightning following it, feathers
+      if (!goal && inDanger(boss, p.pos.x, p.pos.y, p.pos.z, s.reaction)) {
+        // Out of what is coming: the spot it picked, while that stays safe (no dithering between two).
+        const e = b.escape;
+        if (!e || inDanger(boss, e.x, e.y, e.z, s.reaction) || !ground(e.x, e.y, e.z)) b.escape = safeSpot(boss, p, s.reaction, ground);
+        goal = b.escape;
+      } else b.escape = null;
+    }
+    if (!goal && p.downT <= 0) {
+      reviving = fallenAlly(v.players, p);
+      if (reviving) goal = reviving.pos;
+    }
+  }
   const zone = v.zone;
   const zoneD = zone ? Math.hypot(p.pos.x - zone.x, p.pos.z - zone.z) : 0;
-  if (zone && zoneD > zone.radius - BOTS.zoneMargin) {
+  if (!goal && zone && zoneD > zone.radius - BOTS.zoneMargin) {
     goal = v3(zone.x, p.pos.y, zone.z);
   }
   if (!goal) {
@@ -244,6 +298,7 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
     for (const k of v.pickups) {
       if (k.lethal || k.weapon.ammo <= 0 || !botCanUse(WEAPONS[k.weapon.type]) || b.ignore.has(k.id)) continue;
       if (k.owner === p.id && k.ownerTimer > 0) continue;
+      if (boss && inDanger(boss, k.pos.x, k.pos.y, k.pos.z, s.reaction)) continue; // (BOSS rooms: not from under what is coming)
       if (armed && !freeHand) continue;
       if (zone && Math.hypot(k.pos.x - zone.x, k.pos.z - zone.z) > zone.radius - BOTS.zoneMargin) continue;
       const d = Math.hypot(k.pos.x - p.pos.x, k.pos.z - p.pos.z) + Math.abs(k.pos.y - p.pos.y) * 2;
@@ -276,6 +331,13 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
       if (d < nd) { nd = d; goal = o.pos; }
     }
     wantDist = 3;
+  }
+  if (!goal && boss) {
+    // BOSS rooms: where to fight it from (never somewhere marked: then the nearest safe spot, or where it stands).
+    let spot = standOff(boss, p, !def || def.kind === 'melee');
+    if (inDanger(boss, spot.x, spot.y, spot.z, s.reaction)) spot = safeSpot(boss, p, s.reaction, (x, y, z) => safeGround(v, x, y, z)) ?? vcopy(p.pos);
+    goal = spot;
+    wantDist = 0;
   }
 
   // ---- 3b. the way there
@@ -323,19 +385,26 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
       direct = true; // no way there at all: the old straight line, for want of better
     }
   }
+  // BOSS rooms: beside a downed teammate: stand still and hold USE to pick them up.
+  const pickingUp = !!reviving && canRevive(p, reviving);
+  if (pickingUp) { way = null; cmd.buttons |= BTN.USE; }
 
   // ---- 4. aim
   let aimYaw = p.yaw, aimPitch = 0, aimDist = Infinity;
-  if (target && targetSeen) {
-    const head = b.aimHead ? 1.55 : 1.1; // head or chest
-    let tx = target.pos.x, ty = target.pos.y + (target.crouched ? head * 0.6 : head), tz = target.pos.z;
+  // What it aims at: an enemy's head or chest, or the boss's weak spot.
+  const head = b.aimHead ? 1.55 : 1.1; // head or chest
+  const mark = target && targetSeen
+    ? { x: target.pos.x, y: target.pos.y + (target.crouched ? head * 0.6 : head), z: target.pos.z, vel: target.vel }
+    : bossAt ? { x: bossAt.x, y: bossAt.y, z: bossAt.z, vel: v3() } : null;
+  if (mark) {
+    let tx = mark.x, ty = mark.y, tz = mark.z;
     const d = Math.hypot(tx - eye.x, ty - eye.y, tz - eye.z);
     // Lead a moving target: by the projectile's flight time, or a little for hitscan (its own reaction lag).
     const sh = shell(def);
     const flight = sh ? d / sh.speed : 0.05;
-    tx += target.vel.x * flight * s.lead;
-    tz += target.vel.z * flight * s.lead;
-    ty += target.vel.y * flight * s.lead * 0.5;
+    tx += mark.vel.x * flight * s.lead;
+    tz += mark.vel.z * flight * s.lead;
+    ty += mark.vel.y * flight * s.lead * 0.5;
     // Lobbed shots fall: aim above by how far they drop on the way.
     if (sh?.gravity) ty += 0.5 * sh.gravity * flight * flight;
     // Its aim follows that point with a lag (skill.track): it catches someone
@@ -364,8 +433,8 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
     const dx = way.x - p.pos.x, dz = way.z - p.pos.z;
     if (Math.hypot(dx, dz) > 0.5) aimYaw = yawTo(dx, dz);
   }
-  const wantYaw = aimYaw + (targetSeen ? b.errYaw : 0);
-  const wantPitch = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, aimPitch + (targetSeen ? b.errPitch : 0)));
+  const wantYaw = aimYaw + (mark ? b.errYaw : 0);
+  const wantPitch = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, aimPitch + (mark ? b.errPitch : 0)));
   const step = s.turnRate * DT;
   const dyaw = wrap(wantYaw - p.yaw);
   cmd.yaw = p.yaw + Math.max(-step, Math.min(step, dyaw));
@@ -376,7 +445,7 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
   // Between bursts it stops shooting for a moment (skill.burst), as a person does to re-aim.
   const resting = b.restT > 0;
   if (resting) b.restT -= DT;
-  if (target && targetSeen && b.seenT >= s.reaction && !resting) {
+  if (mark && b.seenT >= s.reaction && !resting) {
     const melee = !def || def.kind === 'melee';
     const reach = botReach(def);
     // Too close for its own explosives: the other weapon, if it has one loaded; otherwise hold fire (it is backing off).
@@ -438,6 +507,8 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
     b.detourT -= DT;
     mx = -Math.sin(b.detourYaw); mz = -Math.cos(b.detourYaw);
   }
+  // BOSS rooms: a shockwave or lava wave about to reach it: stand and jump it (mustJump), never run on with it.
+  if (boss && p.downT <= 0 && waveComing(boss, p)) { mx = 0; mz = 0; }
   const ml = Math.hypot(mx, mz);
   if (ml > 0.01) {
     mx /= ml; mz /= ml;
@@ -461,11 +532,18 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
   // A hop is only taken where it lands on safe ground.
   const hopOk = () => safeGround(v, p.pos.x + p.vel.x * 0.75, p.pos.y, p.pos.z + p.vel.z * 0.75);
   b.navT -= DT;
-  if (p.grounded && (mx || mz) && b.navT <= 0) {
+  // (BOSS rooms: no hopping about for fun while something rolls along the floor: it would land on it. See mustJump.)
+  const rolling = !!boss && boss.hazards.some((h) => h.kind === 'ring' || h.kind === 'wave' || h.kind === 'spin' || h.kind === 'hands');
+  if (p.grounded && (mx || mz) && b.navT <= 0 && !rolling) {
     if (rng.next() < s.hops * DT * (fighting ? 1.5 : 0.6) && hopOk()) cmd.buttons |= BTN.JUMP;
     if (!fighting && s.hops > 0.8 && !goalClose(p, goal) && hopOk()) cmd.buttons |= BTN.JUMP;
     if (Math.hypot(p.vel.x, p.vel.z) > MOVE.slideMinSpeed && rng.next() < s.slides * DT * 2) cmd.buttons |= BTN.CROUCH;
   }
+
+  // BOSS rooms: something rolling or sweeping along the floor is about to reach it: over it.
+  if (boss && p.downT <= 0 && mustJump(boss, p, s.reaction)) cmd.buttons |= BTN.JUMP;
+  // ...or something sweeping at head height (THE CARILLON's hour hand): under it.
+  if (boss && p.downT <= 0 && mustDuck(boss, p, s.reaction)) { cmd.buttons |= BTN.DUCK; cmd.buttons &= ~BTN.JUMP; }
 
   // Stuck: barely moved in a second while trying to go somewhere. Off a random way for a moment, with a jump.
   if ((b.stuckT += DT) >= 1) {

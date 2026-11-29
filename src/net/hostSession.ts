@@ -1,21 +1,24 @@
 import { t } from '../core/i18n';
 import { BOTS, BOT_LEVELS, BOT_NAMES, type BotLevel } from '../config/bots';
 import { MOVE } from '../config/movement';
-import { DT, MATCH, NET, PLAYER_COLORS, RULES_MATCH, RULES_PARKOUR, RULES_TEAM, TEAM } from '../config/game';
+import { BOSS_END_DELAY, BOSS_IDS, BOSS_RETRY_DELAY, REVIVE, cleanBossPick } from '../config/boss';
+import { DT, MATCH, NET, PLAYER_COLORS, RULES_BOSS, RULES_MATCH, RULES_PARKOUR, RULES_TEAM, TEAM } from '../config/game';
 import { cleanLook } from '../config/looks';
 import { WEAPONS } from '../config/weapons';
 import { generateMap, pickMapSize } from '../maps/generator';
 import { COURSES } from '../maps/parkour';
 import { CUSTOM_MAPS } from '../maps/custom';
 import { pickTeamMap } from '../maps/teamMaps';
+import { BOSS_ARENAS, arenaMapId } from '../maps/bossArenas';
+import type { Boss } from '../sim/boss';
 import { RACE, awardPoints, fellOff, raceCourse, raceCourses, touching } from '../sim/race';
 import { GameSim, isDual } from '../sim/game';
 import type { MapDef } from '../sim/map';
 import { cleanMode, newMatchState, type GameMode, type MatchState, type RosterPlayer } from '../sim/match';
 import { emptyCmd, type InputCmd, type Player, type SimEvent } from '../sim/types';
 import {
-  FLAG_AIMING, FLAG_ALIVE, FLAG_BEAM, FLAG_BEAM_HURT, FLAG_SHOUT, FLAG_BLEEDING, FLAG_CROUCHED, FLAG_GROUNDED, FLAG_HELD, FLAG_JET, FLAG_MIRROR, FLAG_WALLRUN, FLAG_BROOM, FLAG_BIKE, FLAG_WHEELIE, FLAG_TUMBLE, FLAG_SLIDING, FLAG_SOAKED,
-  type ClientMsg, type HostMsg, type SnapMe, type Snapshot, type VoiceLink, validVoiceSignal,
+  FLAG_AIMING, FLAG_ALIVE, FLAG_BEAM, FLAG_BEAM_HURT, FLAG_SHOUT, FLAG_BLEEDING, FLAG_CROUCHED, FLAG_GROUNDED, FLAG_HELD, FLAG_JET, FLAG_MIRROR, FLAG_WALLRUN, FLAG_BROOM, FLAG_BIKE, FLAG_WHEELIE, FLAG_TUMBLE, FLAG_DOWNED, FLAG_SLIDING, FLAG_SOAKED,
+  type ClientMsg, type HostMsg, type SnapBoss, type SnapMe, type Snapshot, type VoiceLink, validVoiceSignal,
 } from './protocol';
 import type { InputSource, Session, SimView } from './session';
 import type { HostTransport } from './transport';
@@ -56,7 +59,10 @@ export class HostSession implements Session {
   maxPlayers: number = MATCH.maxPlayers;
   /** Public rooms are listed under JOIN ROOM; private ones are only reached with the code. */
   isPublic = true;
-  /** What the room plays, picked by the host in the lobby: a battle, a TEAM match, or a PARKOUR race over one course or 'all'. */
+  /**
+   * What the room plays, picked by the host in the lobby: a battle, a TEAM match, a PARKOUR race over
+   * one course or 'all', or a BOSS fight (`course` is then which boss, or 'gauntlet' for all of them in turn).
+   */
   mode: GameMode = 'battle';
   course = 'all';
   /** TEAM: the id of the last team map played, so the next match is on another. */
@@ -107,12 +113,13 @@ export class HostSession implements Session {
     if (this.match.phase !== 'lobby') return;
     const was = this.mode;
     this.mode = cleanMode(mode);
-    this.course = course === 'all' || COURSES.some((c) => c.id === course) ? course : 'all';
+    this.course = this.mode === 'boss' ? cleanBossPick(course) : course === 'all' || COURSES.some((c) => c.id === course) ? course : 'all';
     if (this.mode === 'parkour') this.roster = this.roster.filter((p) => !p.bot); // bots fight; they do not race
     if (this.mode !== was) {
       // Into a TEAM match: everyone is split into two even sides. Out of one: sides and team colours go.
       for (const p of this.roster) delete p.team;
       if (this.mode === 'team') for (const p of this.roster) p.team = this.smallerTeam();
+      for (const p of this.roster) if (p.bot) p.bot = this.roomBotLevel; // (into or out of a BOSS room: its fixed level, or the host's choice back)
       this.recolor();
     }
     this.broadcastLobby();
@@ -162,6 +169,9 @@ export class HostSession implements Session {
     for (const b of bots) b.team = this.smallerTeam();
   }
 
+  /** How well the room's bots play: the host's choice, except in BOSS rooms (BOTS.bossLevel: no choice there). */
+  get roomBotLevel(): BotLevel { return this.mode === 'boss' ? BOTS.bossLevel : this.botLevel; }
+
   /** People in the room (not bots). */
   get humans(): number { return this.roster.filter((p) => !p.bot).length; }
   get bots(): number { return this.roster.length - this.humans; }
@@ -183,7 +193,7 @@ export class HostSession implements Session {
     const want = Math.max(0, Math.min(Math.floor(count) || 0, this.maxPlayers - this.humans));
     while (this.bots > want && this.removeBot());
     while (this.bots < want) this.addBot();
-    for (const p of this.roster) if (p.bot) p.bot = this.botLevel;
+    for (const p of this.roster) if (p.bot) p.bot = this.roomBotLevel;
     this.balanceBots();
     this.recolor();
     this.broadcastLobby();
@@ -195,7 +205,7 @@ export class HostSession implements Session {
     const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
     const name = BOT_NAMES.map((n) => `${t('BOT')} ${t(n)}`).find((n) => !names.has(n)) ?? `${t('BOT')} ${this.nextId}`;
     const look = [this.nextId % 12, (this.nextId * 7 + 3) % 12, (this.nextId * 5 + 1) % 12];
-    this.roster.push({ id: this.nextId++, name, color, look: cleanLook(look), bot: this.botLevel, ...(this.mode === 'team' ? { team: this.smallerTeam() } : {}) });
+    this.roster.push({ id: this.nextId++, name, color, look: cleanLook(look), bot: this.roomBotLevel, ...(this.mode === 'team' ? { team: this.smallerTeam() } : {}) });
   }
 
   /** Take the newest bot out of the room. False if there is none. */
@@ -237,6 +247,7 @@ export class HostSession implements Session {
         this.catchUp(peerId); // joining a match in progress: watch, and play from the next round...
         this.joinRace(peer.id); // ...unless it is a parkour race: then you run now, from the start...
         this.joinTeamMatch(peer.id); // ...or a TEAM match: you are in it at once, on the smaller side
+        this.joinBossFight(peer.id); // ...or a BOSS fight: you join the team at once
         break;
       }
       case 'in':
@@ -282,8 +293,8 @@ export class HostSession implements Session {
       // A race: off the course (no body left behind to respawn); their progress waits for them.
       if (this.match.race) this.sim.removePlayer(peer.id);
       else this.sim.forfeit(peer.id);
-      // TEAM: everyone respawns, so the body goes too (or it would come back with nobody at the controls).
-      if (this.match.mode === 'team') this.sim.removePlayer(peer.id);
+      // TEAM and BOSS: everyone respawns, so the body goes too (or it would come back with nobody at the controls).
+      if (this.match.mode === 'team' || this.match.mode === 'boss') this.sim.removePlayer(peer.id);
     }
     if (this.match.phase === 'lobby') this.balanceBots();
     this.recolor();
@@ -310,6 +321,24 @@ export class HostSession implements Session {
     this.catchUp(peerId);
     this.joinRace(id); // a parkour race: straight back onto the course, on your last checkpoint
     this.joinTeamMatch(id); // a TEAM match: straight back in, on your side, your score as you left it
+    this.joinBossFight(id); // a BOSS fight: straight back in
+  }
+
+  /**
+   * BOSS: someone joined (or came back) while the fight is on: they are in it now,
+   * on a spawn point round the arena. The boss stays as strong as it was made.
+   */
+  private joinBossFight(id: number): void {
+    const m = this.match;
+    if (m.mode !== 'boss' || (m.phase !== 'countdown' && m.phase !== 'playing')) return;
+    const who = this.roster.find((p) => p.id === id);
+    if (!who || who.away) return;
+    const st = m.stats[id];
+    this.sim.removePlayer(id); // (whatever was left of them)
+    const p = this.sim.addPlayer(id, who.name, who.color, null, null, 0);
+    p.look = who.look;
+    if (st) { p.kills = st.kills; p.deaths = st.deaths; }
+    this.broadcastMatch();
   }
 
   /**
@@ -409,6 +438,13 @@ export class HostSession implements Session {
       this.recolor();
       this.broadcastLobby();
     }
+    if (this.mode === 'boss') {
+      // One boss, or the gauntlet: every boss, one after the other.
+      const pick = cleanBossPick(this.course);
+      const order = pick === 'gauntlet' ? [...BOSS_IDS] : [pick];
+      this.match.mode = 'boss';
+      this.match.boss = { id: order[0], queue: order.slice(1) };
+    }
     this.nextMap();
   }
 
@@ -432,6 +468,16 @@ export class HostSession implements Session {
       const tm = pickTeamMap(m.mapSeed, this.lastTeamMap);
       this.lastTeamMap = m.mapId = tm.id;
       this.map = tm.build(m.mapSeed);
+      this.mapVersion++;
+      this.startRound();
+      return;
+    }
+    if (m.boss) {
+      // The gauntlet: the boss just beaten makes way for the next.
+      if (m.boss.won && m.boss.queue?.length) m.boss = { id: m.boss.queue[0], queue: m.boss.queue.slice(1) };
+      // BOSS: the boss's own arena (maps/bossArenas.ts). The seed only rolls its weapons.
+      m.mapId = arenaMapId(m.boss.id);
+      this.map = BOSS_ARENAS[m.boss.id].build(m.mapSeed);
       this.mapVersion++;
       this.startRound();
       return;
@@ -461,7 +507,8 @@ export class HostSession implements Session {
     m.winner = -1;
     // Fresh simulation each round; the tick counter carries on so snapshot
     // timestamps (and the clients' clocks) stay continuous.
-    this.sim = new GameSim(this.map, this.pickSeed() >>> 0, m.race ? RULES_PARKOUR : m.mode === 'team' ? RULES_TEAM : RULES_MATCH, this.sim.tick);
+    const rules = m.race ? RULES_PARKOUR : m.mode === 'team' ? RULES_TEAM : m.mode === 'boss' ? RULES_BOSS : RULES_MATCH;
+    this.sim = new GameSim(this.map, this.pickSeed() >>> 0, rules, this.sim.tick);
     this.sim.frozen = true;
     if (m.race) {
       // PARKOUR: everyone lines up on the start, side by side.
@@ -491,6 +538,23 @@ export class HostSession implements Session {
           if (p.bot) this.sim.makeBot(p.id, p.bot);
         });
       }
+      for (const peer of this.peers.values()) peer.queue.length = 0;
+      this.roundVersion++;
+      this.broadcast({ t: 'round', match: m });
+      return;
+    }
+    if (m.boss) {
+      // BOSS: everyone on one side (team 0, so nobody can hurt a teammate), round the arena;
+      // the boss is as strong as the number of players makes it (bots count).
+      const arena = BOSS_ARENAS[m.boss.id];
+      const team = [...this.roster.filter((p) => !p.away && !p.bot), ...this.roster.filter((p) => p.bot)];
+      team.forEach((p, i) => {
+        const q = this.sim.addPlayer(p.id, p.name, p.color, null, this.map.spawns[i % this.map.spawns.length], 0);
+        q.look = p.look;
+        q.spawn = null; // respawns: anywhere round the arena
+        if (p.bot) this.sim.makeBot(p.id, p.bot);
+      });
+      this.sim.startBoss(m.boss.id, arena.boss.pos, arena.boss.yaw, team.length);
       for (const peer of this.peers.values()) peer.queue.length = 0;
       this.roundVersion++;
       this.broadcast({ t: 'round', match: m });
@@ -572,6 +636,64 @@ export class HostSession implements Session {
     else if (changed) this.broadcastMatch();
   }
 
+  /**
+   * BOSS, every tick of the fight: deaths and the damage each player deals to the
+   * boss are counted; once the boss has fallen (and had a moment to topple), the fight is won.
+   */
+  private bossStep(): void {
+    const m = this.match, sim = this.sim;
+    let changed = false;
+    for (const e of sim.events) {
+      if (e.t === 'kill') {
+        (m.stats[e.victim] ??= { kills: 0, deaths: 0, rounds: 0 }).deaths++;
+        changed = true;
+      } else if (e.t === 'bosshit' && sim.getPlayer(e.attacker)) {
+        const st = (m.stats[e.attacker] ??= { kills: 0, deaths: 0, rounds: 0 });
+        st.damage = (st.damage ?? 0) + e.damage;
+      }
+    }
+    const b = sim.boss;
+    // Nobody left on their feet (everyone down or out): the fight is lost.
+    const standing = sim.players.some((p) => p.alive && p.downT <= 0);
+    if (b && b.attack === 'down' && b.attackT >= BOSS_END_DELAY) this.endBossFight(true);
+    else if (b && b.attack !== 'down' && sim.players.length && !standing) this.loseBossFight();
+    else if (changed) this.broadcastMatch();
+  }
+
+  /** BOSS: the whole team is down. A moment to take it in, then the boss starts over (afterRound). */
+  private loseBossFight(): void {
+    const m = this.match;
+    if (m.boss) m.boss.tries = (m.boss.tries ?? 0) + 1;
+    m.winner = -1;
+    m.phase = 'roundEnd';
+    m.timer = BOSS_RETRY_DELAY;
+    this.broadcastMatch();
+  }
+
+  /**
+   * BOSS: the fight is over. Whoever dealt the boss the most damage gets the camera. In the
+   * gauntlet, a win with bosses still to come is a pause (mapEnd) before the next one's arena.
+   */
+  private endBossFight(won: boolean): void {
+    const m = this.match;
+    if (m.boss) m.boss.won = won;
+    if (won && m.boss?.queue?.length) {
+      const best = [...this.sim.players].sort((a, b) => (m.stats[b.id]?.damage ?? 0) - (m.stats[a.id]?.damage ?? 0))[0];
+      m.winner = best ? best.id : -1;
+      for (const p of this.sim.players) (m.stats[p.id] ??= { kills: 0, deaths: 0, rounds: 0 }).rounds++;
+      m.phase = 'mapEnd';
+      m.timer = MATCH.mapEndDelay;
+      this.broadcastMatch();
+      return;
+    }
+    const best = [...this.sim.players].sort((a, b) => (m.stats[b.id]?.damage ?? 0) - (m.stats[a.id]?.damage ?? 0))[0];
+    m.winner = won && best ? best.id : -1;
+    if (won) for (const p of this.sim.players) (m.stats[p.id] ??= { kills: 0, deaths: 0, rounds: 0 }).rounds++;
+    m.phase = 'matchEnd';
+    m.timer = MATCH.matchEndDelay;
+    this.broadcastMatch();
+  }
+
   /** TEAM: the match is decided. The winning side's top killer gets the camera (and the win in the stats). */
   private endTeamMatch(): void {
     const m = this.match, tk = m.teamKills ?? [0, 0];
@@ -622,6 +744,7 @@ export class HostSession implements Session {
     const m = this.match;
     const w = m.winner;
     if (this.roster.length === 0) return;
+    if (m.boss) { this.startRound(); return; } // BOSS: lost, so try again, from the boss's first stage
     if (m.race) {
       // PARKOUR: the next course, or the race is over: most points wins.
       const r = m.race;
@@ -727,6 +850,7 @@ export class HostSession implements Session {
 
     if (this.match.phase === 'playing' && this.match.race) this.raceStep();
     else if (this.match.phase === 'playing' && this.match.mode === 'team') this.teamStep();
+    else if (this.match.phase === 'playing' && this.match.mode === 'boss') this.bossStep();
     else if (this.match.phase === 'playing') {
       const alive = sim.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0);
       // Normal rule: last one standing. Solo (testing alone): until you die.
@@ -750,12 +874,13 @@ export class HostSession implements Session {
         f: (p.alive ? FLAG_ALIVE : 0) | (p.crouched ? FLAG_CROUCHED : 0) | (p.sliding ? FLAG_SLIDING : 0) | (p.grounded ? FLAG_GROUNDED : 0) | (p.aiming ? FLAG_AIMING : 0)
           | (p.bleed > 0 ? FLAG_BLEEDING : 0) | (p.soaked > 0 ? FLAG_SOAKED : 0) | (p.heldBy >= 0 ? FLAG_HELD : 0) | (p.beamT > 0 ? FLAG_BEAM : 0)
           | (p.beamHurt ? FLAG_BEAM_HURT : 0) | (p.shoutT > 0 ? FLAG_SHOUT : 0) | (p.jetT > 0 && p.jetSpeed > 0 ? FLAG_JET : 0) | (p.mirrorT > 0 ? FLAG_MIRROR : 0) | (p.wallRunning ? FLAG_WALLRUN : 0) | (p.broomT > 0 ? FLAG_BROOM : 0)
-          | (p.bikeT > 0 ? FLAG_BIKE : 0) | (p.wheelie ? FLAG_WHEELIE : 0) | (p.tumbleT > 0 ? FLAG_TUMBLE : 0),
+          | (p.bikeT > 0 ? FLAG_BIKE : 0) | (p.wheelie ? FLAG_WHEELIE : 0) | (p.tumbleT > 0 ? FLAG_TUMBLE : 0) | (p.downT > 0 ? FLAG_DOWNED : 0),
         w: (isDual(p) ? p.weapons[0] : p.weapons[p.active])?.type ?? null,
         d: isDual(p) ? p.weapons[1]!.type : null,
         s: r3(Math.hypot(p.vel.x, p.vel.z)),
         h: Math.max(0, Math.round(p.health)),
         ...(p.holding >= 0 ? { g: p.holding } : {}),
+        ...(p.downT > 0 && p.reviveT > 0 ? { r: r3(p.reviveT / REVIVE.time) } : {}),
         ...(p.kiFireT > 0 ? { k: r3(1 + p.kiPower) } : p.kiCharge > 0 ? { k: r3(p.kiCharge / (WEAPONS.kiblast.ki!.charge)) } : {}),
       })),
       pk: sim.pickups.map((k) => ({
@@ -765,6 +890,7 @@ export class HostSession implements Session {
         i: q.id, k: q.kind, s: q.gen === 2 ? 2 : q.stuck ? 1 : 0, x: r3(q.pos.x), y: r3(q.pos.y), z: r3(q.pos.z), vx: r3(q.vel.x), vy: r3(q.vel.y), vz: r3(q.vel.z),
       })),
       zr: sim.zone ? r3(sim.zone.radius) : 0,
+      ...(sim.boss ? { bs: snapBoss(sim.boss) } : {}),
     };
     for (const [peerId, peer] of this.peers) {
       if (!peer.id) continue;
@@ -794,6 +920,20 @@ export function teamEnds<S extends { pos: { x: number; z: number } }>(spawns: S[
   return [sorted.slice(0, half), sorted.slice(sorted.length - half).reverse()];
 }
 
+/** BOSS rooms: the boss as the snapshot carries it. */
+export function snapBoss(b: Boss): SnapBoss {
+  return {
+    k: b.kind, x: r3(b.pos.x), y: r3(b.pos.y), z: r3(b.pos.z), a: r3(b.yaw), h: b.hp, m: b.maxHp, s: b.stage, t: b.attack, u: r3(b.attackT),
+    ...(b.hazards.length ? {
+      hz: b.hazards.map((h) => ({
+        i: h.id, k: h.kind, x: r3(h.x), y: r3(h.y), z: r3(h.z), t: r3(h.t), w: r3(h.warn), l: r3(h.life), s: r3(h.size),
+        ...(h.axis !== undefined ? { a: h.axis } : {}), ...(h.fx !== undefined ? { f: [r3(h.fx), r3(h.fz!)] as [number, number] } : {}),
+        ...(h.ground ? { g: r3(h.ground) } : {}),
+      })),
+    } : {}),
+  };
+}
+
 /** Full-precision own state: prediction replays from exactly these numbers. */
 function meBlock(p: Player): SnapMe {
   return {
@@ -809,6 +949,8 @@ function meBlock(p: Player): SnapMe {
     ...(p.broomT > 0 || p.broomGlide > 0 ? { bm: [p.broomT, p.broomGlide] as [number, number] } : {}),
     ...(p.bikeT > 0 ? { bk: p.bikeT } : {}),
     ...(p.tumbleT > 0 ? { tb: p.tumbleT } : {}),
+    ...(p.downT > 0 ? { dn: [p.downT, p.reviveT] as [number, number] } : {}),
+    ...(p.wind.x || p.wind.z ? { wd: [p.wind.x, p.wind.z] as [number, number] } : {}),
     ...(p.jetT > 0 ? { jt: p.jetT, jd: [p.jetDir.x, p.jetDir.y, p.jetDir.z] as [number, number, number], js: p.jetSpeed } : {}),
   };
 }

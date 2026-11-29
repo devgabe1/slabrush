@@ -4,6 +4,7 @@ import { Music } from '../audio/music';
 import { VoiceChat, micProblem } from '../audio/voice';
 import { BOTS } from '../config/bots';
 import { BIKE, BROOM, KILLMARK, MATCH, PLAYER_COLORS, TEAM } from '../config/game';
+import { BOSSES } from '../config/boss';
 import { WEAPONS } from '../config/weapons';
 import { generateMap } from '../maps/generator';
 import { COURSES, courseById } from '../maps/parkour';
@@ -727,10 +728,11 @@ export class App {
     this.sfx.setListener(this.renderer.camera.position, this.input.yaw, this.input.pitch);
     this.sfx.hidden = (p) => this.renderer.concealed(p, this.renderer.camera.position);
     // Spectating: the health shown is theirs.
-    // (TEAM matches respawn you, as the practice range does: "YOU DIED", not "ELIMINATED".)
-    const elimination = s.kind !== 'offline' && s.match?.mode !== 'team';
-    if (watched) this.hud.update(dt, watched, s.view, elimination);
-    else if (me) this.hud.update(dt, me, s.view, elimination, s instanceof ClientSession && s.waiting);
+    // (TEAM and BOSS matches respawn you, as the practice range does: "YOU DIED", not "ELIMINATED".)
+    const elimination = s.kind !== 'offline' && s.match?.mode !== 'team' && s.match?.mode !== 'boss';
+    const boss = s.match?.mode === 'boss';
+    if (watched) this.hud.update(dt, watched, s.view, elimination, false, boss);
+    else if (me) this.hud.update(dt, me, s.view, elimination, s instanceof ClientSession && s.waiting, boss);
     const count = this.hud.updateMatch(dt, s, me);
     this.updateRun(s);
     this.drawScoreboard(s, dt);
@@ -794,13 +796,15 @@ export class App {
     const tk = m?.teamKills ?? [0, 0];
     const title = m?.mode === 'team'
       ? `${t('TEAM')} · ${t('RED')} ${tk[0]} – ${tk[1]} ${t('BLUE')} — ${t('first to {n} kills', { n: TEAM.killsToWin })}`
+      : m?.boss
+      ? `${t('BOSS')} · ${t(BOSSES[m.boss.id].name)}${m.boss.tries ? ` · ${t('attempt {n}', { n: m.boss.tries + 1 })}` : ''}`
       : m?.race
       ? `${t('PARKOUR')} · ${t('COURSE')} ${m.race.index + 1} ${t('OF')} ${m.race.courses.length} · ${tName(s.map.name)}`
       : m
       ? `${t('MAP')} ${m.mapNumber} · ${t('ROUND')} ${m.round} — ${t('first to {maps} maps, {rounds} rounds take a map', { maps: MATCH.mapsToWin, rounds: MATCH.roundsPerMap })}`
       : tName(s.map.name);
     const talking = (id: number) => (this.voice?.mouth(id) ?? 0) > 0.05;
-    const canvases = this.hud.tabBoard(open, title, rows, !!m, talking, MATCH.roundsPerMap, m?.mode === 'team');
+    const canvases = this.hud.tabBoard(open, title, rows, !!m, talking, MATCH.roundsPerMap, m?.mode === 'team', m?.mode === 'boss');
     if (!canvases) return;
     this.portraits.draw(rows.map((r) => ({ ...r, canvas: canvases.find((c) => c.id === r.id)!.canvas })), (id) => this.voice?.mouth(id) ?? 0, dt);
   }
@@ -1070,7 +1074,7 @@ export class App {
             ? t({ void: 'VOID', zone: 'ZONE', lava: 'LAVA', crush: 'CRUSHED', fire: 'FIRE' }[e.cause])
             : e.cause === 'void' ? t('fell into the void') : e.cause === 'zone' ? t('was taken by the zone')
             : e.cause === 'left' ? t('left the match') : impaled ? t('was impaled') : e.cause === 'lava' ? t('touched the floor') : e.cause === 'crush' ? t('was crushed') : e.cause === 'fire' ? t('was burned')
-            : e.cause === 'throw' ? t('THROW') : t(WEAPONS[e.cause].name);
+            : e.cause === 'boss' ? t('was crushed by the boss') : e.cause === 'down' ? t('bled out') : e.cause === 'throw' ? t('THROW') : t(WEAPONS[e.cause].name);
           this.hud.killfeed(sim.getPlayer(e.killer), victim, label);
           if (e.killer === me && e.victim !== me && victim) this.hud.toast(t('ELIMINATED'), victim);
           if (e.killer === me && e.victim !== me && !s.match?.race) {
@@ -1122,6 +1126,104 @@ export class App {
           }
           const d = this.renderer.camera.position.distanceTo(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z));
           this.renderer.shake += Math.max(0, 2 - d / (e.radius * 1.8)) * Math.min(2.5, e.radius / 4.5); // bigger blast, bigger shake, felt from further
+          break;
+        }
+        case 'bosshit':
+          // BOSS rooms: sparks off its body; the one who hit it gets the hitmarker (a weak spot rings like a headshot).
+          fx.burst(e.pos, e.weak ? 0xffb02a : 0xd89060, e.weak ? 10 : 6, 5, 0.45, 0.07);
+          if (e.attacker === me) {
+            this.hud.hitmarker(e.weak, false);
+            this.sfx.play(e.weak ? 'headshot' : 'hit', null, 0.8);
+          }
+          break;
+        case 'revive': {
+          // BOSS rooms: someone knocked down, or picked back up.
+          const who = sim.getPlayer(e.player);
+          if (e.kind === 'down') {
+            this.sfx.play('death', e.player === me ? null : e.pos, 0.8);
+            this.hud.killfeed(undefined, who, t('is down'));
+            if (e.player === me) { this.hud.toast(t('YOU ARE DOWN')); this.hud.damage(60); }
+          } else {
+            this.sfx.play('respawn', e.player === me ? null : e.pos);
+            fx.burst({ x: e.pos.x, y: e.pos.y + 0.6, z: e.pos.z }, 0x9ae8ff, 12, 4, 0.5, 0.07, 4);
+            if (e.player === me) this.hud.toast(t('BACK ON YOUR FEET'));
+            else if (e.by === me && who) this.hud.toast(t('YOU PICKED UP'), who);
+          }
+          break;
+        }
+        case 'boss': {
+          // BOSS rooms: the boss's big moments. Its voice carries across the whole arena.
+          const near = (r: number) => Math.max(0, 1.6 - this.renderer.camera.position.distanceTo(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z)) / r);
+          switch (e.kind) {
+            case 'windup': {
+              const kind = s.view.boss?.kind;
+              this.sfx.play(kind === 'stormwing' ? 'stormcry' : kind === 'carillon' ? 'clockwork' : kind === 'tidecaller' ? 'serpentroar' : 'bossgrowl', null, 1.3);
+              if (e.move === 'toll') this.sfx.play('bell', null, 0.6); // (a soft first stroke: get to a quiet circle)
+              break;
+            }
+            case 'cast':
+              if (e.move === 'throw' || e.move === 'rain') this.sfx.play('bossthrow', e.pos, 2.4);
+              else if (e.move === 'wave') this.sfx.play('bosswave', null, 1.4);
+              else if (e.move === 'tiles' || e.move === 'squeeze') this.sfx.play('bossburn', null, 1.4);
+              else if (e.move === 'slag') this.sfx.play('bossslag', e.pos, 2.6);
+              else if (e.move === 'dive') this.sfx.play('stormdive', null, 1.4);
+              else if (e.move === 'feathers') this.sfx.play('stormfeathers', e.pos, 2.4);
+              else if (e.move === 'charge' || e.move === 'spin') this.sfx.play('stormcharge', null, 1.3);
+              else if (e.move === 'gust') this.sfx.play('stormgust', null, 1.3);
+              else if (e.move === 'hands') this.sfx.play('clockwork', null, 1.1);
+              else if (e.move === 'pendulum') this.sfx.play('pendulumswing', null, 1.3);
+              else if (e.move === 'cogs') this.sfx.play('cogroll', e.pos, 2.6);
+              else if (e.move === 'spit') this.sfx.play('bigsplash', e.pos, 2.2);
+              else if (e.move === 'tide') this.sfx.play('tiderise', null, 1.4);
+              else if (e.move === 'whirl') this.sfx.play('whirlpool', null, 1.3);
+              break;
+            case 'toll':
+              // The bell: a great ring of sound rolling out from the tower.
+              fx.explosion(e.pos, 9, false);
+              this.sfx.play('bell', null, 2.6);
+              this.renderer.shake += 1.6;
+              break;
+            case 'geyser':
+              for (let k = 0; k < 5; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k * 1.5, z: e.pos.z }, 0xb8f4ff, 8, 4, 0.6, 0.09, 3);
+              this.sfx.play('geyser', e.pos, 2.4);
+              break;
+            case 'submerge':
+            case 'emerge':
+              for (let k = 0; k < 3; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k, z: e.pos.z }, 0x9ae8f0, 14, 6, 0.7, 0.1, 4);
+              this.sfx.play('bigsplash', e.pos, 2.6);
+              if (e.kind === 'emerge') this.renderer.shake += 1;
+              break;
+            case 'strike':
+              // Lightning: a white flash where it lands, a column of sparks, thunder.
+              fx.explosion(e.pos, e.radius ?? 2, true);
+              for (let k = 0; k < 6; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k * 2.5, z: e.pos.z }, 0xe8f8ff, 6, 3, 0.25, 0.07, 2);
+              this.sfx.play('thunder', e.pos, 2.4);
+              this.renderer.shake += 0.5 + near(12);
+              break;
+            case 'slam':
+              fx.explosion(e.pos, 6, false);
+              this.sfx.play('bossslam', e.pos, 3);
+              this.renderer.shake += 1 + near(20);
+              break;
+            case 'impact':
+              fx.explosion(e.pos, e.radius ?? 2, false);
+              this.sfx.play('bossimpact', e.pos, 2.2);
+              this.renderer.shake += near(10) * 0.8;
+              break;
+            case 'fizzle':
+              fx.burst(e.pos, 0x6a5a50, 10, 3, 0.6, 0.08, 3);
+              break;
+            case 'stage':
+              fx.explosion(e.pos, 5, true);
+              this.sfx.play('bossroar', null, 1.8);
+              this.renderer.shake += 1.5;
+              break;
+            case 'down':
+              fx.explosion(e.pos, 8, false);
+              this.sfx.play('bossfall', null, 2);
+              this.renderer.shake += 2.5;
+              break;
+          }
           break;
         }
         case 'jump':

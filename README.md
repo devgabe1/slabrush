@@ -1,7 +1,7 @@
 # SLABRUSH
 
-An original browser FPS: fast movement, pickup weapons, last one standing. Multiplayer is
-peer-to-peer with room codes, so there is no server to run. Every battle map is generated from a
+An original browser FPS: fast movement, pickup weapons, last one standing, or the whole room together
+against a boss. Multiplayer is peer-to-peer with room codes, so there is no server to run. Every battle map is generated from a
 seed, and all models, textures and sounds are made in code.
 
 ## Run locally
@@ -29,12 +29,30 @@ Open http://localhost:5173.
 2. The others click **JOIN ROOM** and enter the code, or pick the room from the public list.
 3. The host starts the match. The host's machine runs the game, so the match ends if the host closes it.
 
-A room plays one of three modes, picked when it is created or in the lobby: **BATTLE** (last one
+A room plays one of four modes, picked when it is created or in the lobby: **BATTLE** (last one
 standing, no respawns), **TEAM** (RED against BLUE with respawns and no friendly fire; the first team to
-50 kills wins, or the team ahead after 10 minutes) or **PARKOUR** (a race over the obstacle courses).
+50 kills wins, or the team ahead after 10 minutes), **BOSS** (everyone on one side against a boss) or
+**PARKOUR** (a race over the obstacle courses).
 TEAM matches are played on hand-built maps, each a mirror image so neither side is favoured:
 **BLOSSOM SHRINE** (temple halls across a koi pond in a spring garden) and **FROSTFANG FJORD**
 (Viking longhouses across a frozen lake).
+
+**BOSS** rooms fight one of four bosses, or all of them in turn (the gauntlet). Each has three stages and
+warns before every attack; the more players (and bots) on the team, the more hit points it has and the
+harder it attacks. A hit that would kill you knocks you down instead: a teammate holding USE beside you
+picks you up. Bleed out and you are back at the boss's next stage; if the whole team is down, the fight
+starts again.
+
+- **SLAB FOUNDRY**, a molten giant in a lava pit: slams with shockwaves to jump, thrown slabs, then
+  lava waves and burning floor, then molten rain, chasing slag and a closing ring of fire.
+- **STORMWING**, a storm bird over floating platforms (SKYREACH): dives and feathers, then lightning
+  and charged platforms, then a tornado, gusts and sweeping arms of lightning.
+- **THE CARILLON**, a clock tower that walked, in a town square at dusk (CLOCKWORK SQUARE): clock hands
+  sweep the square (jump the low one, crouch under the high one), cogs roll out, a pendulum swings, and the
+  bell tolls for everyone not standing in a quiet circle.
+- **TIDECALLER**, a sea serpent in a flooded temple (SUNKEN ATRIUM): it dives and resurfaces in its pools
+  (out of reach under water), bites down a marked lane, spits, raises geysers, floods the floor with the
+  tide (get up on the terraces, then the altars) and stirs up whirlpools.
 
 Rules, controls and map-making are explained in the game's menus.
 
@@ -55,10 +73,10 @@ Any static host works too: upload the contents of `dist/` after `npm run build`.
 
 ## Tests
 
-`npm test` runs the simulation, networking, map generator, weapon, parkour, map-lab and decoration
-suites. Each one also has its own script in `package.json`.
+`npm test` runs the simulation, networking, map generator, weapon, parkour, map-lab, decoration, bot,
+boss, translation and soundtrack suites. Each one also has its own script in `package.json`.
 
 ## For developers
 
 Architecture, conventions and where things live are in [CLAUDE.md](CLAUDE.md). Tuning values
-(movement, weapons, match rules, voice) are in `src/config/` and `src/audio/voiceRules.ts`.
+(movement, weapons, match rules, bosses, voice) are in `src/config/` and `src/audio/voiceRules.ts`.

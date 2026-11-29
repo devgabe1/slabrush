@@ -28,7 +28,11 @@ export type SoundId =
   | 'kicharge' | 'kiblastoff' | 'kiroar' | 'kifizzle'
   | 'sixboom'
   | 'broomoff' | 'broomwind'
-  | 'bikeoff' | 'bikeengine' | 'wheelie' | 'wheeliedown' | 'bikecrash';
+  | 'bikeoff' | 'bikeengine' | 'wheelie' | 'wheeliedown' | 'bikecrash'
+  | 'bossgrowl' | 'bossslam' | 'bossthrow' | 'bossimpact' | 'bosswave' | 'bossburn' | 'bossslag' | 'bossroar' | 'bossfall'
+  | 'stormcry' | 'stormdive' | 'stormfeathers' | 'thunder' | 'stormcharge' | 'stormgust'
+  | 'clockwork' | 'cogroll' | 'pendulumswing'
+  | 'serpentroar' | 'geyser' | 'tiderise' | 'whirlpool' | 'bigsplash';
 
 type Synth = (s: Sfx, out: AudioNode, t: number) => void;
 
@@ -501,6 +505,106 @@ const SOUNDS: Record<SoundId, Synth> = {
     s.noise(o, t, 'lowpass', 300, 800, 0.6, 0.3, 0.9);
   },
   // Running someone over, hitting a wall, being thrown off: a low crunch of bodywork and a clang.
+  // ------------------------------------------------------------ BOSS rooms
+  // All of it deep and heavy: a giant of molten metal. Nothing above a few hundred Hz carries the weight.
+  bossgrowl: (s, o, t) => { // a move's warning: a low, rising growl from its chest
+    s.tone(s.drive(o, 3), t, 'sawtooth', 42, 58, 0.9, 0.5);
+    s.tone(o, t, 'sine', 55, 70, 0.9, 0.4);
+    s.noise(o, t, 'lowpass', 300, 500, 0.8, 0.25, 1.2);
+  },
+  bossslam: (s, o, t) => { // both fists into the floor: a huge thud and a ringing crack of metal
+    s.tone(o, t, 'sine', 58, 18, 1.4, 1.4);
+    s.noise(o, t, 'lowpass', 1400, 40, 1.2, 1.3);
+    s.fm(o, t + 0.01, 92, 80, 1.41, 6, 0, 0.9, 0.22);
+    s.noise(o, t + 0.12, 'lowpass', 400, 60, 1.6, 0.6); // the rumble rolling away
+  },
+  bossthrow: (s, o, t) => whoosh(s, o, t, 260, 70, 0.7, 0.7), // a slab hurled through the air
+  bossimpact: (s, o, t) => { // a slab or a drop landing: a heavy clank and a hiss of hot metal
+    s.tone(o, t, 'sine', 80, 30, 0.5, 0.9);
+    s.fm(o, t, 140, 120, 1.41, 4, 0, 0.35, 0.2);
+    s.noise(o, t + 0.04, 'bandpass', 900, 500, 0.6, 0.25, 0.8);
+  },
+  bosswave: (s, o, t) => { // a wall of lava sweeping the floor: a long, low roar with bubbling in it
+    s.noise(o, t, 'lowpass', 220, 360, 2.6, 0.9, 1.5);
+    s.tone(o, t, 'sine', 38, 46, 2.6, 0.5);
+    for (let i = 0; i < 10; i++) s.tone(o, t + 0.2 + i * 0.22, 'sine', 90 + (i % 3) * 25, 55, 0.12, 0.12);
+  },
+  bossburn: (s, o, t) => s.noise(o, t, 'bandpass', 700, 400, 1.8, 0.5, 0.9), // floor catching fire: a low crackling hiss
+  bossslag: (s, o, t) => { // slag pulled out of the core: a gurgling swell
+    s.tone(o, t, 'sine', 70, 140, 0.6, 0.5);
+    s.noise(o, t, 'lowpass', 500, 260, 0.6, 0.35, 2);
+  },
+  bossroar: (s, o, t) => { // a new stage: it roars, distorted, falling
+    const d = s.drive(o, 5);
+    s.tone(d, t, 'sawtooth', 70, 38, 1.8, 0.55);
+    s.tone(d, t, 'sawtooth', 73, 40, 1.8, 0.4);
+    s.noise(o, t, 'lowpass', 600, 150, 1.8, 0.6, 1.1);
+    s.tone(o, t, 'sine', 45, 28, 1.8, 0.7);
+  },
+  bossfall: (s, o, t) => { // beaten: a great groan, then it crashes into the lava
+    s.tone(s.drive(o, 4), t, 'sawtooth', 60, 25, 2.4, 0.5);
+    s.tone(o, t + 1.1, 'sine', 50, 15, 2.2, 1.4);
+    s.noise(o, t + 1.1, 'lowpass', 1100, 40, 2.5, 1.2);
+    s.noise(o, t + 1.3, 'bandpass', 600, 300, 2, 0.4, 0.7); // the lava hissing over it
+  },
+  // The STORMWING: a great bird of the storm. Its cry is hoarse and low, not a shriek.
+  stormcry: (s, o, t) => {
+    const d = s.drive(o, 3);
+    s.tone(d, t, 'sawtooth', 190, 120, 0.7, 0.35);
+    s.tone(d, t + 0.02, 'sawtooth', 197, 118, 0.7, 0.25);
+    s.noise(o, t, 'bandpass', 700, 380, 0.7, 0.3, 1.5);
+  },
+  stormdive: (s, o, t) => { // folding its wings and dropping: wind tearing past, rising then falling
+    whoosh(s, o, t, 180, 520, 0.5, 0.6);
+    whoosh(s, o, t + 0.45, 520, 120, 0.8, 0.7);
+    s.tone(o, t, 'sine', 70, 40, 1.2, 0.3);
+  },
+  stormfeathers: (s, o, t) => { for (let i = 0; i < 5; i++) whoosh(s, o, t + i * 0.04, 900, 300, 0.25, 0.25); }, // a fan of feathers loosed
+  thunder: (s, o, t) => { // a strike: a crack, then thunder rolling away low
+    s.noise(o, t, 'highpass', 1800, 900, 0.08, 0.6);
+    s.noise(o, t + 0.02, 'lowpass', 1600, 60, 1.6, 1.3);
+    s.tone(o, t, 'sine', 55, 22, 1.8, 1.1);
+    s.noise(o, t + 0.35, 'lowpass', 300, 50, 2.2, 0.6, 1.2);
+  },
+  stormcharge: (s, o, t) => { // platforms crackling with current: a low electric hum and snaps
+    s.tone(o, t, 'sawtooth', 58, 60, 1.6, 0.25);
+    s.tone(o, t, 'square', 116, 118, 1.6, 0.1);
+    for (let i = 0; i < 8; i++) s.noise(o, t + i * 0.17, 'bandpass', 1400, 900, 0.04, 0.3, 2);
+  },
+  stormgust: (s, o, t) => s.noise(o, t, 'bandpass', 380, 260, 3, 0.7, 0.6, false), // a howl of wind across the arena
+  // THE CARILLON: wood and iron and brass. Its bell is the BANHAMMER's tower bell (`bell`), rung lower.
+  clockwork: (s, o, t) => { // a move winding up: the tower's works ratcheting, tick... tock... tick
+    for (let i = 0; i < 6; i++) {
+      s.noise(o, t + i * 0.14, 'bandpass', i % 2 ? 900 : 650, 400, 0.05, 0.5, 3);
+      s.tone(o, t + i * 0.14, 'triangle', i % 2 ? 120 : 95, 70, 0.08, 0.35);
+    }
+    s.tone(o, t, 'sine', 48, 60, 0.9, 0.35); // the strain of its weights
+  },
+  cogroll: (s, o, t) => { // a cog wheel set rolling: a grinding rumble and the clatter of its teeth
+    s.noise(o, t, 'lowpass', 300, 160, 1.4, 0.7, 1.4);
+    for (let i = 0; i < 12; i++) s.noise(o, t + i * 0.1, 'bandpass', 700, 500, 0.03, 0.25, 4);
+  },
+  pendulumswing: (s, o, t) => { whoosh(s, o, t, 140, 320, 0.6, 0.6); whoosh(s, o, t + 0.6, 320, 120, 0.7, 0.55); }, // a great blade cutting the air
+  // The TIDECALLER: water and a throat full of it.
+  serpentroar: (s, o, t) => { // a move coming: a deep, wet, rattling roar
+    const d = s.drive(o, 4);
+    s.tone(d, t, 'sawtooth', 62, 44, 1.2, 0.45);
+    s.tone(d, t, 'sawtooth', 65, 46, 1.2, 0.35);
+    s.noise(o, t, 'bandpass', 380, 220, 1.2, 0.5, 1.5);
+    for (let i = 0; i < 8; i++) s.noise(o, t + 0.1 + i * 0.12, 'lowpass', 500, 200, 0.06, 0.2); // the rattle in it
+  },
+  geyser: (s, o, t) => { // a geyser bursting: a thump and a roar of water going up
+    s.tone(o, t, 'sine', 70, 35, 0.4, 0.8);
+    s.noise(o, t, 'bandpass', 1200, 2400, 0.9, 0.7, 0.8);
+    s.noise(o, t + 0.05, 'lowpass', 900, 300, 1.1, 0.5);
+  },
+  tiderise: (s, o, t) => { s.noise(o, t, 'lowpass', 160, 320, 3.5, 0.9, 1.2); s.tone(o, t, 'sine', 36, 48, 3.5, 0.5); }, // the tide coming in: a long, swelling rumble
+  whirlpool: (s, o, t) => { s.noise(o, t, 'bandpass', 420, 260, 3, 0.6, 2.2); s.tone(o, t, 'sine', 55, 40, 3, 0.3); }, // water churning round
+  bigsplash: (s, o, t) => { // diving in or bursting out of a pool
+    s.noise(o, t, 'lowpass', 3000, 500, 0.5, 1.1);
+    s.tone(o, t, 'sine', 90, 40, 0.4, 0.8);
+    s.noise(o, t + 0.08, 'bandpass', 1500, 600, 0.9, 0.5, 0.6);
+  },
   bikecrash: (s, o, t) => {
     s.noise(o, t, 'lowpass', 1200, 200, 0.35, 0.6, 0.8);
     s.tone(o, t, 'sine', 85, 35, 0.3, 0.6);
