@@ -4,6 +4,9 @@ import { vcopy, vset, v3 } from '../core/vec';
 import { generateMap } from '../maps/generator';
 import { CUSTOM_MAPS } from '../maps/custom';
 import { teamMap } from '../maps/teamMaps';
+import { bossArena } from '../maps/bossArenas';
+import { REVIVE } from '../config/boss';
+import type { Boss } from '../sim/boss';
 import { raceCourse } from '../sim/race';
 import { isAiming, makePlayer } from '../sim/game';
 import { WEAPONS } from '../config/weapons';
@@ -14,7 +17,7 @@ import { pmove } from '../sim/pmove';
 import type { InputCmd, Pickup, Player, Projectile, SimEvent, Zone } from '../sim/types';
 import { World } from '../sim/world';
 import {
-  FLAG_AIMING, FLAG_ALIVE, FLAG_BEAM, FLAG_BEAM_HURT, FLAG_SHOUT, FLAG_BLEEDING, FLAG_CROUCHED, FLAG_GROUNDED, FLAG_HELD, FLAG_JET, FLAG_MIRROR, FLAG_WALLRUN, FLAG_BROOM, FLAG_BIKE, FLAG_WHEELIE, FLAG_TUMBLE, FLAG_SLIDING, FLAG_SOAKED,
+  FLAG_AIMING, FLAG_ALIVE, FLAG_BEAM, FLAG_BEAM_HURT, FLAG_SHOUT, FLAG_BLEEDING, FLAG_CROUCHED, FLAG_GROUNDED, FLAG_HELD, FLAG_JET, FLAG_MIRROR, FLAG_WALLRUN, FLAG_BROOM, FLAG_BIKE, FLAG_WHEELIE, FLAG_TUMBLE, FLAG_DOWNED, FLAG_SLIDING, FLAG_SOAKED,
   type HostMsg, type SnapPlayer, type Snapshot, type VoiceLink, validVoiceSignal,
 } from './protocol';
 import type { InputSource, Session, SimView } from './session';
@@ -79,6 +82,7 @@ export class ClientSession implements Session, SimView {
   pickups: Pickup[] = [];
   projectiles: Projectile[] = [];
   zone: Zone | null = null;
+  boss: Boss | null = null;
 
   private world = new World(playSolids(this.map), this.map.triggers);
   private me = makePlayer(-1, '', 0); // drawn local player (prediction + error smoothing)
@@ -161,12 +165,13 @@ export class ClientSession implements Session, SimView {
         const r = m.match.race;
         const custom = !r && m.match.mapId ? CUSTOM_MAPS.find((f) => f.id === m.match.mapId) : undefined; // (one we do not have: generated from the seed instead)
         const team = !r && !custom ? teamMap(m.match.mapId) : undefined; // TEAM: a hand-built map, its weapons from the seed
-        const key = r ? `course:${r.courses[r.index]}` : custom ? `custom:${custom.id}` : team ? `team:${team.id}:${m.match.mapSeed}` : `seed:${m.match.mapSeed}:${m.match.mapSize}`;
+        const arena = !r && !custom && !team ? bossArena(m.match.mapId) : undefined; // BOSS: the boss's arena, its weapons from the seed
+        const key = r ? `course:${r.courses[r.index]}` : custom ? `custom:${custom.id}` : team ? `team:${team.id}:${m.match.mapSeed}` : arena ? `boss:${arena.id}:${m.match.mapSeed}` : `seed:${m.match.mapSeed}:${m.match.mapSize}`;
         if (key !== this.mapKey || this.match.phase === 'lobby') {
           this.mapKey = key;
           // PARKOUR: the course, built here exactly as the host built it. Otherwise
           // the same seed, size and code: a map identical to the host's.
-          this.map = r ? raceCourse(r).map : custom ? custom.map : team ? team.build(m.match.mapSeed) : generateMap(m.match.mapSeed, m.match.mapSize ?? 16);
+          this.map = r ? raceCourse(r).map : custom ? custom.map : team ? team.build(m.match.mapSeed) : arena ? arena.build(m.match.mapSeed) : generateMap(m.match.mapSeed, m.match.mapSize ?? 16);
           this.world = new World(playSolids(this.map), this.map.triggers);
           this.mapVersion++;
         }
@@ -255,6 +260,9 @@ export class ClientSession implements Session, SimView {
     pred.broomGlide = m.bm?.[1] ?? 0;
     pred.bikeT = m.bk ?? 0;
     pred.tumbleT = m.tb ?? 0; // SLABRIDER: riding too (the wheelie follows from our own jump key)
+    me.downT = pred.downT = m.dn?.[0] ?? 0; // BOSS rooms: knocked down, we crawl (pmove knows)
+    me.reviveT = m.dn?.[1] ?? 0;
+    pred.wind = { x: m.wd?.[0] ?? 0, z: m.wd?.[1] ?? 0 }; // BOSS rooms: predicted, blown about the same as on the host
     // KI BLAST: the beam (and its direction) as the host has it; our own charge we track ourselves (tick).
     me.kiFireT = m.ki?.[1] ?? 0;
     me.kiPower = m.ki?.[2] ?? 0;
@@ -431,6 +439,8 @@ export class ClientSession implements Session, SimView {
       p.bikeT = (f & FLAG_BIKE) !== 0 ? 1 : 0;
       p.wheelie = (f & FLAG_WHEELIE) !== 0;
       p.tumbleT = (f & FLAG_TUMBLE) !== 0 ? 1 : 0;
+      p.downT = (f & FLAG_DOWNED) !== 0 ? 1 : 0;
+      p.reviveT = (pa.r ?? 0) * REVIVE.time;
       p.holding = pa.g ?? -1;
       p.heldBy = -1; // filled in below, from whoever holds them
       p.vel = v3(pa.s, 0, 0);
@@ -495,6 +505,28 @@ export class ClientSession implements Session, SimView {
 
     const zr = lerp(a.snap.zr, b.snap.zr, t);
     this.zone = a.snap.zr > 0 && b.snap.zr > 0 ? { x: 0, z: 0, radius: zr } : null;
+
+    // --- the boss (BOSS rooms) ---
+    const ba = a.snap.bs, bb = b.snap.bs;
+    if (!bb) this.boss = null;
+    else {
+      const from = ba ?? bb;
+      const k = from.t === bb.t ? t : 1; // a new attack starts where the newer snapshot has it
+      this.boss = {
+        kind: bb.k, pos: v3(lerp(from.x, bb.x, t), lerp(from.y, bb.y, t), lerp(from.z, bb.z, t)), yaw: lerpAngle(from.a, bb.a, t),
+        hp: bb.h, maxHp: bb.m, stage: bb.s, attack: bb.t, attackT: lerp(from.u, bb.u, k), cooldown: 0, target: -1, players: 0,
+        nextHazard: 0, last: [], angle: 0,
+        // What it has set loose, between the two snapshots (a new one as the newer snapshot has it).
+        hazards: (bb.hz ?? []).map((hb) => {
+          const ha = ba?.hz?.find((q) => q.i === hb.i) ?? hb;
+          return {
+            id: hb.i, kind: hb.k, x: lerp(ha.x, hb.x, t), y: lerp(ha.y, hb.y, t), z: lerp(ha.z, hb.z, t), t: lerp(ha.t, hb.t, t),
+            warn: hb.w, life: hb.l, size: lerp(ha.s, hb.s, t), ...(hb.a !== undefined ? { axis: hb.a } : {}),
+            ...(hb.f ? { fx: hb.f[0], fz: hb.f[1] } : {}), ...(hb.g ? { ground: hb.g } : {}),
+          };
+        }),
+      };
+    }
   }
 
   dispose(): void {

@@ -130,6 +130,11 @@ export interface MapDef {
   triggers: Trigger[];
   spawns: { pos: Vec3; yaw: number }[];
   pickups: { pos: Vec3; weapon: WeaponId | 'random' }[]; // 'random': a different weapon each time it fills (maps made in the map lab)
+  /**
+   * What a 'random' spot can fill with, rolled by tier weight (TIER_WEIGHT; legendaries rarer still) each
+   * time it fills. Absent: any ordinary weapon, all alike (the map lab's). The boss arenas set it (bossWeapon).
+   */
+  pool?: WeaponId[];
   bots: { pos: Vec3; yaw: number; kind: BotKind; weapon?: WeaponId }[];
   killY: number; // falling below this is death (void)
   palette: Palette;

@@ -229,6 +229,14 @@ kbd { font: bold 11px var(--mono); background: var(--paper); color: var(--ink); 
 .scores.teams > div.team b { font-size: 34px; color: var(--paper); min-width: 40px; text-align: center; }
 .scores.teams > div.clock { font: bold 18px var(--mono); padding: 4px 12px; font-variant-numeric: tabular-nums; }
 .scores.teams > div.clock.late { color: var(--hot); }
+/* BOSS rooms: the boss's health bar across the top, a notch at each stage's line. */
+.scores.boss > div.bossbar { flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 12px 8px; width: min(520px, 70vw); border-bottom: 0; }
+.scores.boss .bossbar span { max-width: none; text-align: center; letter-spacing: 3px; color: #ffb27a; }
+.scores.boss .bossbar em { justify-content: center; }
+.scores.boss .bossbar .hp { position: relative; height: 12px; background: #2a1410; border: 2px solid var(--paper); }
+.scores.boss .bossbar .hp i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; height: auto; background: linear-gradient(90deg, #ff4a1a, #ffb02a); transition: width 0.15s; }
+.scores.boss .bossbar .hp s { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--paper); }
+.scores.boss .bossbar.down .hp i { width: 0; }
 .banner { position: absolute; left: 0; right: 0; top: 17%; text-align: center; font: 54px/1.05 var(--display); letter-spacing: 4px; text-shadow: 4px 4px 0 #000; }
 .banner small { display: block; font: bold 15px var(--mono); letter-spacing: 2px; margin: 8px 0; opacity: 0.9; }
 .banner .count { display: block; font-size: 150px; color: var(--accent); }
@@ -498,6 +506,7 @@ h1 { animation: titlepulse 3.5s ease-in-out infinite; }
 .panel.create h3, .panel.parkour h3 { margin: 6px 0 0; font: bold 12px var(--mono); letter-spacing: 2px; opacity: 0.8; }
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .modes.three { grid-template-columns: 1fr 1fr 1fr; }
+.modes.four { grid-template-columns: 1fr 1fr; }
 .modes .toggle { text-align: center; padding: 10px 8px; }
 .modes .toggle b { display: block; font-weight: normal; }
 .modes .toggle small { float: none; display: block; margin: 3px 0 0; opacity: 0.75; }
@@ -527,6 +536,7 @@ h1 { animation: titlepulse 3.5s ease-in-out infinite; }
 .rooms .room em.rmode { font: normal 10px var(--mono); letter-spacing: 1px; padding: 2px 6px; border: 1px solid currentColor; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
 .rooms .room em.rmode.parkour { color: #5ae8ff; }
 .rooms .room em.rmode.battle { color: var(--hot); }
+.rooms .room em.rmode.boss { color: #ffb02a; }
 .rooms .room:hover:not(:disabled) em.mode { color: var(--ink); }
 #menu.still .panel, #menu.still .me { animation: none; }
 .ccards.lobbycourse .ccard .pics { aspect-ratio: 21 / 8; }

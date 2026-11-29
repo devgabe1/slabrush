@@ -1,0 +1,147 @@
+import * as THREE from 'three';
+import { BOSSES } from '../config/boss';
+import { partAt, type Boss } from '../sim/boss';
+import type { CustomBossModel } from './carillonModel';
+
+// The TIDECALLER, drawn: a sea serpent rising out of its pool. Its neck is a chain of
+// scaled segments laid along a curve through the very points its hit boxes are at
+// (partAt), so it rears back before a bite and lies stretched along the floor after
+// one exactly where you can hit it. Dark teal scales over a pale banded belly, glowing
+// fins down its back, a heavy head with swept horns and fin-frills, burning eyes and a
+// jaw of teeth that gapes as it bites; in its last stage a lure glows on a stalk over
+// its brow. A ring of ripples where it breaks the water. Under water, it is not drawn.
+
+const PAL = { scale: 0x1e5a5a, scaleDark: 0x123a3c, belly: 0x9ac8b0, fin: 0x3ae8c8, horn: 0xd8d0b0, eye: 0xd8fff0, tooth: 0xf0ecdc, mouth: 0x3a0e14 };
+const SEGMENTS = 14;
+const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+export function buildTidecaller(): CustomBossModel {
+  const lit: THREE.MeshLambertMaterial[] = [], glow: { mat: THREE.MeshBasicMaterial; own: THREE.Color }[] = [];
+  const L = (c: number) => { const m = new THREE.MeshLambertMaterial({ color: c, emissive: 0x000000 }); m.userData.base = new THREE.Color(c).multiplyScalar(0.12); lit.push(m); return m; };
+  const G = (c: number) => { const m = new THREE.MeshBasicMaterial({ color: c }); glow.push({ mat: m, own: new THREE.Color(c) }); return m; };
+  const M = { scale: L(PAL.scale), scaleDark: L(PAL.scaleDark), belly: L(PAL.belly), horn: L(PAL.horn), tooth: L(PAL.tooth), mouth: L(PAL.mouth), fin: G(PAL.fin), eye: G(PAL.eye) };
+  const box = (w: number, h: number, d: number, m: THREE.Material, x = 0, y = 0, z = 0) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    mesh.position.set(x, y, z);
+    return mesh;
+  };
+  const spike = (r: number, len: number, m: THREE.Material) => {
+    const geo = new THREE.ConeGeometry(r, len, 4);
+    geo.translate(0, len / 2, 0);
+    return new THREE.Mesh(geo, m);
+  };
+  const root = new THREE.Group();
+
+  // ---- the neck: segments, each a scaled block with a belly plate and a dorsal fin
+  const segs: THREE.Group[] = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const k = i / (SEGMENTS - 1), w = 2.5 - k * 0.7;
+    const g = new THREE.Group();
+    root.add(g);
+    g.add(box(w, w * 0.92, 1.05, i % 2 ? M.scale : M.scaleDark));
+    g.add(box(w * 0.7, 0.2, 0.95, M.belly, 0, -w * 0.46, 0)); // belly plate (on the underside of the curve)
+    const fin = spike(0.18, 0.7 + (1 - Math.abs(k - 0.5)) * 0.5, M.fin);
+    fin.position.set(0, w * 0.46, 0);
+    fin.rotation.x = -0.5;
+    g.add(fin);
+    segs.push(g);
+  }
+
+  // ---- the head
+  const head = new THREE.Group();
+  root.add(head);
+  head.add(box(2.4, 1.5, 3.2, M.scale, 0, 0.15, -0.2)); // skull
+  head.add(box(2, 0.9, 1.6, M.scale, 0, 0.05, -2.2)); // snout
+  for (const sx of [-1, 1]) {
+    head.add(box(0.5, 0.35, 1.6, M.scaleDark, sx * 0.85, 0.95, -0.6)); // brow ridges
+    head.add(box(0.45, 0.22, 0.1, M.eye, sx * 0.85, 0.65, -1.42)); // eyes, burning under them
+    const horn = spike(0.25, 2, M.horn);
+    horn.position.set(sx * 0.8, 0.9, 0.6);
+    horn.rotation.set(1.9, 0, sx * -0.35); // swept back
+    head.add(horn);
+    for (let f = 0; f < 3; f++) {
+      // Fin-frills fanning from the jaw hinge.
+      const fr = box(0.08, 0.5, 1.2 - f * 0.2, M.fin, sx * (1.25 + f * 0.08), 0.1 - f * 0.35, 0.6);
+      fr.rotation.set(0.35 * f, 0, sx * (0.5 + f * 0.25));
+      head.add(fr);
+    }
+  }
+  // The jaw, hinged at the back; teeth along the upper and lower jaw.
+  const jaw = new THREE.Group();
+  jaw.position.set(0, -0.55, 0.6);
+  head.add(jaw);
+  jaw.add(box(1.8, 0.45, 3.4, M.scaleDark, 0, -0.1, -1.6));
+  jaw.add(box(1.4, 0.12, 3, M.mouth, 0, 0.14, -1.6)); // the inside of its mouth
+  for (let i = 0; i < 6; i++) {
+    for (const sx of [-1, 1]) {
+      const lo = spike(0.08, 0.35, M.tooth);
+      lo.position.set(sx * 0.7, 0.12, -0.4 - i * 0.5);
+      jaw.add(lo);
+      const up = spike(0.08, 0.35, M.tooth);
+      up.position.set(sx * 0.75, -0.38, -1.1 - i * 0.42);
+      up.rotation.x = Math.PI;
+      head.add(up);
+    }
+  }
+  // The lure (its last stage's weak spot): a glowing orb on a stalk over the brow.
+  const lure = new THREE.Group();
+  head.add(lure);
+  const stalk = box(0.12, 1.4, 0.12, M.scaleDark, 0, 1.4, -0.4);
+  stalk.rotation.x = 0.4;
+  lure.add(stalk);
+  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.42), G(0xb8fff0));
+  orb.position.set(0, 2.1, -0.75);
+  lure.add(orb);
+
+  // ---- ripples where it breaks the water
+  const ripple = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32), new THREE.MeshBasicMaterial({ color: 0x7affe8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+  ripple.rotation.x = -Math.PI / 2;
+  root.add(ripple);
+
+  const def = BOSSES.tidecaller, part = (name: string) => def.parts.find((p) => p.name === name)!;
+  const pt = (b: Boss, name: string) => { const [x, y, z] = partAt(b, part(name)); return new THREE.Vector3(x, y, -z); }; // (three's -z is its forward)
+  const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]);
+  let sink = 0;
+
+  return {
+    root,
+    update(b, time, warning, flash) {
+      // Diving: it sinks away, then is gone until it comes up again.
+      const under = b.hidden || b.attack === 'submerge' || b.attack === 'emerge';
+      sink = under ? Math.min(1, sink + 0.05) : Math.max(0, sink - 0.08);
+      root.visible = sink < 1;
+      root.position.y = -sink * 9;
+      // The neck: from deep in the pool, through its three neck points, to the back of the head.
+      const h = pt(b, 'head'), sway = Math.sin(time * 1.4) * 0.25;
+      const pts = [new THREE.Vector3(0, -2, 0.6), pt(b, 'neck1'), pt(b, 'neck2'), pt(b, 'neck3'), h.clone().add(new THREE.Vector3(0, -0.2, 1.3))];
+      pts.forEach((p, i) => { p.x += sway * (i / 4); });
+      curve.points = pts;
+      for (let i = 0; i < SEGMENTS; i++) {
+        const u = i / (SEGMENTS - 1), p = curve.getPointAt(u), tan = curve.getTangentAt(u);
+        segs[i].position.copy(p);
+        // Its length along the curve, its fin to the back (or up, where the neck runs along the floor), its belly the other way.
+        const ref = Math.abs(tan.y) > 0.9 ? AXIS_Z : AXIS_Y;
+        const xAxis = new THREE.Vector3().crossVectors(ref, tan).normalize(), yAxis = new THREE.Vector3().crossVectors(tan, xAxis);
+        segs[i].quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, tan));
+      }
+      // The head: where its hit box is, looking along the end of the neck (down at the floor after a bite).
+      head.position.copy(h);
+      head.position.x += sway;
+      const resting = b.attack === 'recover';
+      head.rotation.set(resting ? -0.15 : -0.25 + Math.sin(time * 1.1) * 0.08, Math.sin(time * 0.8) * 0.15, 0);
+      // The jaw gapes as a bite winds up, snaps shut on it.
+      jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
+      lure.visible = b.stage >= 2;
+      orb.rotation.y = time * 2;
+      // Flash when hit; its fins and eyes flare as it winds up.
+      for (const m of lit) { const base = m.userData.base as THREE.Color; m.emissive.setRGB(flash ? 0.85 : base.r, flash ? 0.85 : base.g + warning * 0.1, flash ? 0.85 : base.b + warning * 0.12); }
+      const flare = 0.8 + 0.2 * Math.sin(time * 4) + warning * 0.8 * (0.6 + 0.4 * Math.sin(time * 24));
+      for (const g of glow) g.mat.color.copy(g.own).multiplyScalar(flash ? 1.6 : flare);
+      ripple.position.set(pts[1].x, 0.05 + sink * 9, pts[1].z);
+      ripple.scale.setScalar(1 + 0.15 * Math.sin(time * 3));
+    },
+    dispose() {
+      root.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+    },
+  };
+}
