@@ -21,6 +21,7 @@ import { BOSSES, type BossId } from '../src/config/boss';
 import { RULES_BOSS } from '../src/config/game';
 import { BOSS_ARENAS } from '../src/maps/bossArenas';
 import { bossAim } from '../src/sim/botBoss';
+import { bossBodies, bossLife } from '../src/sim/boss';
 import type { Player } from '../src/sim/types';
 
 let failed = 0;
@@ -388,10 +389,10 @@ for (const tm of TEAM_MAPS) {
     if (person) sim.addPlayer(1, 'ME', 1, null, map.spawns[0], 0);
     for (let i = 0; i < bots; i++) { sim.addPlayer(10 + i, `BOT${i}`, 2, null, map.spawns[(i * 2 + 1) % map.spawns.length], 0); sim.makeBot(10 + i, level); }
     sim.startBoss(kind, BOSS_ARENAS[kind].boss.pos, BOSS_ARENAS[kind].boss.yaw, bots + (person ? 1 : 0));
-    if (!free) sim.boss!.cooldown = 1e9;
+    if (!free) for (const x of bossBodies(sim.boss!)) x.cooldown = 1e9;
     return sim;
   };
-  const calm = (sim: GameSim) => { if (sim.boss!.attack === 'idle') sim.boss!.cooldown = 1e9; };
+  const calm = (sim: GameSim) => { for (const x of bossBodies(sim.boss!)) if (x.attack === 'idle') x.cooldown = 1e9; };
   /** Run for `seconds`; `each` sees every tick's events (true: stop now). */
   const brun = (sim: GameSim, seconds: number, each?: () => boolean) => {
     for (let i = 0; i < seconds / DT; i++) {
@@ -488,16 +489,19 @@ for (const tm of TEAM_MAPS) {
   // (The FOUNDRY is tuned to be hard: bots, standing in for people, win now and then, not every time.)
   for (const [kind, need] of [['foundry', 1], ['stormwing', 1], ['carillon', 1], ['tidecaller', 1]] as [BossId, number][]) {
     let wins = 0, revives = 0;
-    const seeds = [1, 2, 3, 4];
+    const seeds = [1, 2, 3, 4], left: string[] = [];
     for (const seed of seeds) {
       const sim = bossFight(kind, 3, 'hard', seed, true);
+      // (beaten: all of it, a pack's every one)
+      const beaten = () => bossLife(sim.boss!).hp <= 0;
       brun(sim, 300, () => {
         for (const e of sim.events) if (e.t === 'revive' && e.kind === 'up' && e.by >= 0) revives++;
-        return sim.boss!.hp <= 0 || !sim.players.some((p) => p.alive && p.downT <= 0);
+        return beaten() || !sim.players.some((p) => p.alive && p.downT <= 0);
       });
-      if (sim.boss!.hp <= 0) wins++;
+      if (beaten()) wins++;
+      else left.push(`${Math.round((100 * bossLife(sim.boss!).hp) / bossLife(sim.boss!).max)}%`);
     }
-    check(`BOSS ${kind}: a team of three HARD bots can beat it`, wins >= need, `${wins} of ${seeds.length}, ${revives} revives`);
+    check(`BOSS ${kind}: a team of three HARD bots can beat it`, wins >= need, `${wins} of ${seeds.length}, ${revives} revives${left.length ? `; left ${left.join(' ')}` : ''}`);
   }
 }
 

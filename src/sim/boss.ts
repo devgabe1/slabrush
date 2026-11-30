@@ -54,9 +54,9 @@ export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoo
  *   tornado  - a tornado round (x, z), pulling everyone in, as long as the stage lasts
  */
 export type HazardKind = 'ring' | 'slab' | 'wave' | 'tile' | 'drop' | 'slag' | 'squeeze' | 'lane' | 'feather' | 'bolt' | 'charge' | 'gust' | 'spin' | 'tornado'
-  | 'hands' | 'pendulum' | 'cog' | 'geyser' | 'tide' | 'whirl' | 'bubbles';
+  | 'hands' | 'pendulum' | 'cog' | 'geyser' | 'tide' | 'whirl' | 'bubbles' | 'tail' | 'jet';
 export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'tile', 'drop', 'slag', 'squeeze', 'lane', 'feather', 'bolt', 'charge', 'gust', 'spin', 'tornado',
-  'hands', 'pendulum', 'cog', 'geyser', 'tide', 'whirl', 'bubbles'];
+  'hands', 'pendulum', 'cog', 'geyser', 'tide', 'whirl', 'bubbles', 'tail', 'jet'];
 //   hands    - THE CARILLON's clock hands round (x, z): `axis` is where they start (radians), `size` how fast (its stage's `faster`)
 //   pendulum - a blade swinging along x (`axis` 0, in the lane at z) or along z (`axis` 1, in the lane at x)
 //   cog      - a cog wheel rolling from (fx, fz) towards (x, z), `size` its radius
@@ -64,6 +64,8 @@ export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'til
 //   tide     - the water rising to `size` m above the floor, holding, draining (see tideLevel)
 //   whirl    - a whirlpool round (x, z) dragging everyone in
 //   bubbles  - where a swimmer is about to come up (at `warn`)
+//   tail     - a tail rising out of the pool at (x, z), `size` its half width; it slams down at `warn`
+//   jet      - a jet of water from (x, z) towards `axis` (an angle from +z towards +x), `size` long, after player `target`
 
 export interface Hazard {
   id: number;
@@ -87,6 +89,8 @@ export interface Hazard {
   tick?: number;
   /** Damage it does, where it is not the move's own (water spat by the TIDECALLER rides as a slab). */
   damage?: number;
+  /** A pack: which of them set it loose (Boss.slot; absent: the first). */
+  owner?: number;
 }
 
 export interface Boss {
@@ -122,21 +126,76 @@ export interface Boss {
   poolT?: number;
   /** The TIDECALLER's bite: how far its head lunges (m). */
   reach?: number;
+  /**
+   * A pack (BossDef.pack: the TIDECALLER's three serpents): the first of them holds the others here.
+   * Each is a whole boss of its own (body, hit points, moves, pool) but they share the first one's
+   * `hazards` (the very same array), and the fight is theirs together: see bossBodies, bossLife, bossDone.
+   */
+  pack?: Boss[];
+  /** Which of a pack this is (0: the first, which holds the others). */
+  slot?: number;
 }
 
 export function makeBoss(kind: BossId, pos: Vec3, yaw: number, players: number): Boss {
   const def = BOSSES[kind];
   const hp = bossHp(def, players);
-  return {
+  const lead: Boss = {
     kind, pos: vcopy(pos), yaw, hp, maxHp: hp, stage: 0, attack: 'idle', attackT: 0,
     cooldown: def.rest, target: -1, players, hazards: [], nextHazard: 1, last: [],
     angle: Math.atan2(pos.z, pos.x),
     ...(def.swim ? { pool: 0, poolT: 0 } : {}),
   };
+  const pk = def.pack;
+  if (!pk || !def.swim) return lead;
+  // A pack: each in its own pool, each with its share of the hit points; they come up and strike a little apart.
+  const each = Math.round(hp * pk.share), all = Array.from({ length: pk.count }, (_, i): Boss => {
+    const q = def.swim!.pools[pk.start[i] ?? i];
+    return {
+      ...lead, pos: v3(q.x, pos.y, q.z), yaw: Math.atan2(q.x, q.z), hp: each, maxHp: each, last: [],
+      hazards: lead.hazards, nextHazard: 1 + i * 1_000_000, // (ids apart: they share one list)
+      pool: pk.start[i] ?? i, poolT: -2.5 * i, cooldown: def.rest * (1 + 0.8 * i), slot: i,
+    };
+  });
+  all[0].pack = all.slice(1);
+  return all[0];
+}
+
+/** Which of a pack set a hazard loose (the boss itself, if it is not a pack). */
+function bodyOf(b: Boss, h: Hazard): Boss {
+  return (h.owner && b.pack?.[h.owner - 1]) || b;
+}
+
+/** Every body in the fight: the boss itself, or each of a pack. */
+export function bossBodies(b: Boss): Boss[] {
+  return b.pack ? [b, ...b.pack] : [b];
+}
+
+/** Hit points left and at the start, for the whole fight (a pack's added up). */
+export function bossLife(b: Boss): { hp: number; max: number } {
+  return bossBodies(b).reduce((s, x) => ({ hp: s.hp + Math.max(0, x.hp), max: s.max + x.maxHp }), { hp: 0, max: 0 });
+}
+
+/** Seconds since the fight was won (every body of it down), or -1 while any of it fights on. */
+export function bossDone(b: Boss): number {
+  const all = bossBodies(b);
+  return all.every((x) => x.hp <= 0 && x.attack === 'down') ? Math.min(...all.map((x) => x.attackT)) : -1;
+}
+
+/** The body of it nearest a point that can be hit now (up, above water), or null. */
+export function bossFocus(b: Boss, at: Pick<Vec3, 'x' | 'z'>): Boss | null {
+  let best: Boss | null = null, bd = Infinity;
+  for (const x of bossBodies(b)) {
+    if (x.hp <= 0 || x.hidden) continue;
+    const d = Math.hypot(x.pos.x - at.x, x.pos.z - at.z);
+    if (d < bd) { bd = d; best = x; }
+  }
+  return best;
 }
 
 /** The stage it is in at this many hit points. */
-export function bossStage(b: Pick<Boss, 'kind' | 'hp' | 'maxHp'>): number {
+export function bossStage(b: Pick<Boss, 'kind' | 'hp' | 'maxHp'> & { pack?: Boss[] }): number {
+  // A pack: one more stage for each of them that has fallen.
+  if (b.pack) return Math.min(2, bossBodies(b as Boss).filter((x) => x.hp <= 0).length);
   const left = b.hp / b.maxHp;
   return BOSSES[b.kind].stages.filter((s) => left <= s).length;
 }
@@ -162,6 +221,10 @@ const tide = (kind: BossId) => BOSSES[kind].moves as TideMoves;
  * does, and the gap it leaves (radians across, 0 for none).
  */
 export function ringOf(kind: BossId): { start: number; speed: number; width: number; height: number; damage: number; push: number; opening: number } {
+  if (kind === 'tidecaller') {
+    const tl = tide(kind).tail; // (its tail slamming down into a pool)
+    return { start: tl.start, speed: tl.speed, width: tl.width, height: tl.height, damage: tl.damage, push: tl.push, opening: 0 };
+  }
   if (kind === 'carillon') {
     const tl = carillon(kind).toll;
     return { start: carillon(kind).hands.inner, speed: tl.speed, width: tl.width, height: tl.height, damage: tl.damage, push: tl.push, opening: tl.opening };
@@ -414,6 +477,7 @@ const standing = (p: Player) => p.alive && p.downT <= 0;
 
 /** One tick of the boss (host only): move, turn, make or carry on with a move, and step what it has set loose. */
 export function bossStep(b: Boss, w: BossWorld): void {
+  if (b.pack) { packStep(b, w); return; }
   if (b.attack === 'down') {
     b.attackT += DT;
     b.hazards.length = 0;
@@ -428,6 +492,28 @@ export function bossStep(b: Boss, w: BossWorld): void {
     add(b, { kind: 'tornado', x: px, y: def.arena.floor, z: pz, warn: 1.5, life: 1e6, size: def.tornado.eye });
   }
   stepHazards(b, w);
+  think(b, w, []);
+}
+
+/**
+ * A pack's tick: what they have set loose steps once, then each one still in the fight thinks for
+ * itself (knowing where the others are). Every one of them down: it is over.
+ */
+function packStep(b: Boss, w: BossWorld): void {
+  const all = bossBodies(b);
+  for (const x of all) if (x.hp <= 0) x.attackT += DT; // (sinking)
+  if (all.every((x) => x.hp <= 0)) { b.hazards.length = 0; return; }
+  stepHazards(b, w);
+  for (const x of all) if (x.hp > 0) think(x, w, all.filter((y) => y !== x && y.hp > 0));
+}
+
+/** Not making a move, or between them (resting, under water, beaten). */
+const free = (b: Boss) => b.attack === 'idle' || b.attack === 'recover' || b.attack === 'submerge' || b.attack === 'emerge' || b.attack === 'down';
+
+/** A body's own tick: turn, swim, and make or carry on with a move. `sibs`: the rest of its pack still fighting. */
+function think(b: Boss, w: BossWorld, sibs: Boss[]): void {
+  const def = BOSSES[b.kind];
+  const rate = bossRate(b.players) * (def.stageRate[b.stage] ?? 1);
   // Turn to face the nearest player still standing.
   let best = Infinity, target: Player | null = null;
   for (const p of w.players) {
@@ -445,7 +531,7 @@ export function bossStep(b: Boss, w: BossWorld): void {
     b.yaw += Math.max(-step, Math.min(step, diff));
   }
   if (def.flight) fly(b, rate);
-  if (def.swim && swim(b, w)) return;
+  if (def.swim && swim(b, w, sibs)) return;
   // The FOUNDRY's pit is square: winding up a slam, it squares up to the nearest side of it, so its
   // fists come down on the floor beyond the rail (facing a corner, they would land over the lava).
   if (b.attack === 'slam' && def.arena.pit) {
@@ -466,14 +552,25 @@ export function bossStep(b: Boss, w: BossWorld): void {
     return;
   }
   if (target && (b.cooldown -= DT) <= 0) {
+    // A pack: only so many of them winding up at once (the rest wait their turn).
+    if (def.pack && sibs.filter((x) => !free(x)).length >= def.pack.together) { b.cooldown = 0.25; return; }
     const move = pickMove(b, w.rng);
-    b.attack = move;
-    b.attackT = 0;
-    b.last = [...b.last.slice(-1), move];
-    w.events.push({ t: 'boss', kind: 'windup', move, pos: bossCentre(b) });
-    if (move === 'dive') markDive(b, w);
-    if (move === 'bite') markBite(b, w, target);
+    start(b, move, w, target);
+    // A bite now and then brings another of the pack biting at the same player, from its own pool.
+    const mate = move === 'bite' && def.pack && w.rng.next() < (def.pack.pincer[b.stage] ?? 0)
+      ? sibs.find((x) => x.attack === 'idle' && !x.hidden && !(x.last.length === 2 && x.last.every((m) => m === 'bite'))) : undefined;
+    if (mate) start(mate, 'bite', w, target);
   }
+}
+
+/** It begins a move: the warning pose, and the marks some moves put down at once. */
+function start(b: Boss, move: BossMove, w: BossWorld, target: Player): void {
+  b.attack = move;
+  b.attackT = 0;
+  b.last = [...b.last.slice(-1), move];
+  w.events.push({ t: 'boss', kind: 'windup', move, pos: bossCentre(b) });
+  if (move === 'dive') markDive(b, w);
+  if (move === 'bite') markBite(b, w, target);
 }
 
 /**
@@ -481,7 +578,7 @@ export function bossStep(b: Boss, w: BossWorld): void {
  * out of reach), then up in another pool after the bubbles have marked it (`emerge`). True while it
  * is under water (nothing else happens then).
  */
-function swim(b: Boss, w: BossWorld): boolean {
+function swim(b: Boss, w: BossWorld, sibs: Boss[]): boolean {
   const sw = BOSSES[b.kind].swim!;
   if (b.attack === 'submerge') {
     b.hidden = true;
@@ -489,7 +586,7 @@ function swim(b: Boss, w: BossWorld): boolean {
       // Which pool next: another one, nearest someone (it comes up among them).
       const up = w.players.filter(standing);
       const options = sw.pools.map((q, i) => ({ i, d: Math.min(...up.map((p) => Math.hypot(p.pos.x - q.x, p.pos.z - q.z)), 99) + w.rng.range(0, 8) }))
-        .filter((o) => o.i !== b.pool);
+        .filter((o) => o.i !== b.pool && !sibs.some((x) => x.pool === o.i)); // (never one another of the pack is in or headed for)
       const next = options.sort((a2, c) => a2.d - c.d)[0].i;
       b.pool = next;
       const q = sw.pools[next];
@@ -565,22 +662,31 @@ function rest(b: Boss, w: BossWorld, rate: number): void {
   b.attackT = 0;
   // Now and then (more often in its later stages) it goes straight on into another move: a combo.
   const combo = def.combo?.[b.stage] ?? 0;
-  b.cooldown = combo > 0 && w.rng.next() < combo ? def.comboGap ?? 0.5 : def.rest * w.rng.range(0.8, 1.2) / rate;
+  b.cooldown = combo > 0 && w.rng.next() < combo ? def.comboGap ?? 0.5 : def.rest * (def.pack?.rest ?? 1) * w.rng.range(0.8, 1.2) / rate;
 }
 
 /** Its next move: one of this stage's, by weight, never the same three times in a row. */
 function pickMove(b: Boss, rng: Rng): BossMove {
   const table = BOSSES[b.kind].stageMoves[b.stage] ?? BOSSES[b.kind].stageMoves[0];
   const twice = b.last.length === 2 && b.last[0] === b.last[1] ? b.last[0] : undefined;
-  const options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice);
+  // (One tide or whirlpool at a time: with a pack, another may have one going.)
+  const going = (k: HazardKind) => b.hazards.some((h) => h.kind === k);
+  const options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice
+    && !(m === 'tide' && going('tide')) && !(m === 'whirl' && going('whirl')));
   const total = options.reduce((s, [, wgt]) => s + wgt, 0);
   let r = rng.next() * total;
   for (const [m, wgt] of options) if ((r -= wgt) < 0) return m;
   return options[options.length - 1][0];
 }
 
-/** How many of something, with more for every two players after the first. */
-const scaled = (b: Boss, count: number, more: number) => count + more * Math.floor(Math.max(0, b.players - 1) / 2);
+/**
+ * How many of something, with more for every two players after the first. A pack's each make fewer
+ * (BossDef.pack.marks of it): there are several of them at it.
+ */
+const scaled = (b: Boss, count: number, more: number) => {
+  const n = count + more * Math.floor(Math.max(0, b.players - 1) / 2), pk = BOSSES[b.kind].pack;
+  return pk ? Math.max(1, Math.round(n * pk.marks)) : n;
+};
 
 /** Players to aim at, one after another round the team (starting with a random one). */
 function aims(w: BossWorld, n: number): Player[] {
@@ -638,7 +744,7 @@ function onPlatform(b: Boss, p: Player, i: number): boolean {
 }
 
 function add(b: Boss, h: Omit<Hazard, 'id' | 't'>): void {
-  b.hazards.push({ ...h, id: b.nextHazard++, t: 0 });
+  b.hazards.push({ ...h, id: b.nextHazard++, t: 0, ...(b.slot ? { owner: b.slot } : {}) });
 }
 
 /**
@@ -848,7 +954,7 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
     }
     case 'bite': {
       // Down the lane: whoever is in it is struck; the head comes to rest at the end (hit it now).
-      const bt = tide(b.kind).bite, lane = b.hazards.find((h) => h.kind === 'lane');
+      const bt = tide(b.kind).bite, lane = b.hazards.find((h) => h.kind === 'lane' && (h.owner ?? 0) === (b.slot ?? 0));
       const ax = b.pos.x, az = b.pos.z, bx = lane?.x ?? ax, bz = lane?.z ?? az;
       const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1, len = Math.sqrt(len2);
       for (const p of w.players) {
@@ -882,13 +988,31 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
     case 'tide': {
       // One tide at a time: a new one replaces any still going.
       const td = tide(b.kind).tide;
-      b.hazards = b.hazards.filter((h) => h.kind !== 'tide');
+      for (let i = b.hazards.length - 1; i >= 0; i--) if (b.hazards[i].kind === 'tide') b.hazards.splice(i, 1); // (in place: a pack shares the list)
       add(b, { kind: 'tide', x: 0, y: floor, z: 0, warn: td.warn, life: td.rise + td.hold + td.fall, size: floor + (td.levels[b.stage] ?? td.levels[0]), tick: 0 });
       break;
     }
     case 'whirl': {
       const wh = tide(b.kind).whirl;
       add(b, { kind: 'whirl', x: b.pos.x, y: floor, z: b.pos.z, warn: wh.warn, life: wh.live, size: wh.radius, tick: 0 });
+      break;
+    }
+    case 'tail': {
+      // Its tail rises out of an empty pool, the one nearest someone (none of the pack is in it, and no tail yet).
+      const tl = tide(b.kind).tail, pools = def.swim!.pools, p = aims(w, 1)[0];
+      const open = pools.map((q, i) => ({ q, i }))
+        .filter((o) => !bossBodies(b).some((x) => x.pool === o.i) && !b.hazards.some((h) => h.kind === 'tail' && h.x === o.q.x && h.z === o.q.z));
+      if (!open.length) break;
+      const at = p ? open.sort((a2, c) => Math.hypot(a2.q.x - p.pos.x, a2.q.z - p.pos.z) - Math.hypot(c.q.x - p.pos.x, c.q.z - p.pos.z))[0].q : open[0].q;
+      add(b, { kind: 'tail', x: at.x, y: floor, z: at.z, warn: tl.warn, life: 0.6, size: at.half, hit: [] });
+      add(b, { kind: 'ring', x: at.x, y: floor, z: at.z, warn: tl.warn, life: 6, size: tl.start, hit: [] });
+      break;
+    }
+    case 'jet': {
+      // A jet of water along the floor at its target, from its pool.
+      const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === b.target) ?? aims(w, 1)[0];
+      const axis = p ? Math.atan2(p.pos.x - b.pos.x, p.pos.z - b.pos.z) : Math.atan2(-Math.sin(b.yaw), -Math.cos(b.yaw));
+      add(b, { kind: 'jet', x: b.pos.x, y: floor, z: b.pos.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live, size: jt.reach, tick: 0 });
       break;
     }
   }
@@ -1019,10 +1143,48 @@ function stepHazards(b: Boss, w: BossWorld): void {
         if (done && h.t >= h.warn + h.life) w.events.push({ t: 'boss', kind: 'fizzle', pos: v3(h.x, h.y, h.z) });
         break;
       }
-      case 'lane':
+      case 'lane': {
         // Only a mark: the boss itself does the hurting as it swoops (see swoop). Gone once it has landed.
-        if (b.attack !== 'dive' && b.attack !== 'swoop' && b.attack !== 'bite') done = true;
+        // (A pack's: whichever of them is biting down it.)
+        const o = bodyOf(b, h);
+        if (o.attack !== 'dive' && o.attack !== 'swoop' && o.attack !== 'bite') done = true;
         break;
+      }
+      case 'tail': {
+        if (!live) break;
+        // Down it slams: whoever is in the pool is hurt and thrown out (once); the ring of water is its own hazard.
+        const tl = tide(b.kind).tail;
+        if (!h.hit!.length) w.events.push({ t: 'boss', kind: 'impact', pos: v3(h.x, floor, h.z), radius: h.size + 1 });
+        for (const p of w.players) {
+          if (!standing(p) || h.hit!.includes(p.id) || p.pos.y > floor + 3) continue;
+          if (Math.abs(p.pos.x - h.x) > h.size + 0.8 || Math.abs(p.pos.z - h.z) > h.size + 0.8) continue;
+          h.hit!.push(p.id);
+          const dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+          w.hurt(p, tl.splash, v3(p.pos.x, p.pos.y + 0.5, p.pos.z), v3((dx / d) * 9, 9, (dz / d) * 9));
+        }
+        h.hit!.push(-1);
+        break;
+      }
+      case 'jet': {
+        // It follows its target: fast while it warns, slowly once it blasts (outrun it sideways).
+        const jt = tide(b.kind).jet, o = bodyOf(b, h), p = w.players.find((q) => q.id === h.target);
+        if (o.hp <= 0 || o.hidden) { done = true; break; } // (its serpent fell, or dived)
+        if (p && standing(p)) {
+          const want = Math.atan2(p.pos.x - h.x, p.pos.z - h.z), turn = (live ? jt.turn : jt.aim) * DT;
+          const diff = Math.atan2(Math.sin(want - h.axis!), Math.cos(want - h.axis!));
+          h.axis! += Math.max(-turn, Math.min(turn, diff));
+        }
+        if (!live || (h.tick! -= DT) > 0) break;
+        h.tick = jt.tick;
+        const sx = Math.sin(h.axis!), sz = Math.cos(h.axis!);
+        for (const q of w.players) {
+          if (!standing(q) || q.pos.y > floor + 2.2) continue;
+          const dx = q.pos.x - h.x, dz = q.pos.z - h.z, along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
+          if (along < 1.5 || along > h.size || across > jt.width / 2 + 0.35) continue;
+          w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3(sx * 4, 1, sz * 4));
+        }
+        break;
+      }
       case 'feather': {
         h.x += h.vx! * DT; h.y += h.vy! * DT; h.z += h.vz! * DT;
         for (const p of w.players) {

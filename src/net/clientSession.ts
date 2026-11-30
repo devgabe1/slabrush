@@ -512,7 +512,7 @@ export class ClientSession implements Session, SimView {
     else {
       const from = ba ?? bb;
       const k = from.t === bb.t ? t : 1; // a new attack starts where the newer snapshot has it
-      this.boss = {
+      const boss: Boss = this.boss = {
         kind: bb.k, pos: v3(lerp(from.x, bb.x, t), lerp(from.y, bb.y, t), lerp(from.z, bb.z, t)), yaw: lerpAngle(from.a, bb.a, t),
         hp: bb.h, maxHp: bb.m, stage: bb.s, attack: bb.t, attackT: lerp(from.u, bb.u, k), cooldown: 0, target: -1, players: 0,
         nextHazard: 0, last: [], angle: 0,
@@ -526,6 +526,16 @@ export class ClientSession implements Session, SimView {
           };
         }),
       };
+      // A pack: the others, between the two snapshots, sharing the first one's hazards (as on the host).
+      if (bb.pk) {
+        boss.pack = bb.pk.map((xb, i) => {
+          const xa = ba?.pk?.[i] ?? xb, kk = xa.t === xb.t ? t : 1;
+          return {
+            ...boss, pack: undefined, slot: i + 1, pos: v3(lerp(xa.x, xb.x, t), lerp(xa.y, xb.y, t), lerp(xa.z, xb.z, t)), yaw: lerpAngle(xa.a, xb.a, t),
+            hp: xb.h, maxHp: xb.m, attack: xb.t, attackT: lerp(xa.u, xb.u, kk), last: [],
+          };
+        });
+      }
     }
   }
 

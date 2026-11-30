@@ -1178,6 +1178,8 @@ export class App {
               else if (e.move === 'spit') this.sfx.play('bigsplash', e.pos, 2.2);
               else if (e.move === 'tide') this.sfx.play('tiderise', null, 1.4);
               else if (e.move === 'whirl') this.sfx.play('whirlpool', null, 1.3);
+              else if (e.move === 'tail') this.sfx.play('bigsplash', null, 1.2); // (a tail rising out of a pool somewhere)
+              else if (e.move === 'jet') this.sfx.play('geyser', e.pos, 2.6);
               break;
             case 'toll':
               // A stroke of the bell: its ring of sound rolls out from the tower (several in a row, so a light shake each).

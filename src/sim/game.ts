@@ -5,7 +5,7 @@ import { Rng } from '../core/rng';
 import { v3, vadd, vcopy, vcross, vdot, vlen, vma, vnorm, vscale, vset, vsub, type Vec3 } from '../core/vec';
 import type { BotLevel } from '../config/bots';
 import { BOSS, REVIVE, type BossId } from '../config/boss';
-import { bossCentre, bossParts, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
+import { bossBodies, bossCentre, bossFocus, bossParts, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
 import { botCanUse, botHurt, botThink, makeBrain } from './bot';
 import { navFor } from './nav';
 import { burning, playSolids, type BotKind, type MapDef } from './map';
@@ -762,7 +762,7 @@ export class GameSim {
       pr.frozenBy = -1;
       pr.homeOn = pr.owner; // whoever fired it (BOSS_SHOT: the boss)
       pr.steer = 0;
-      const goal = this.homeGoal(pr.owner);
+      const goal = this.homeGoal(pr.owner, pr.pos);
       const to = goal ? vsub(goal, pr.pos) : vscale(aim, 1);
       const len = vlen(to);
       pr.vel = vscale(len > 0.01 ? vscale(to, 1 / len) : aim, cfg.homeSpeed);
@@ -780,8 +780,8 @@ export class GameSim {
   }
 
   /** What a bounced-back shot chases: a player (by id), or the boss (BOSS_SHOT) at its chest. Null: nothing to chase. */
-  private homeGoal(id: number): Vec3 | null {
-    if (id === BOSS_SHOT) return this.boss && this.bossUp() ? bossCentre(this.boss) : null;
+  private homeGoal(id: number, from: Vec3): Vec3 | null {
+    if (id === BOSS_SHOT) { const f = this.bossAt(from); return f ? bossCentre(f) : null; } // (a pack: the nearest of them)
     const t = this.getPlayer(id);
     return t?.alive ? this.homeTarget(t) : null;
   }
@@ -824,7 +824,7 @@ export class GameSim {
     const cfg = WEAPONS.rearview.mirror!;
     const speed = vlen(pr.vel);
     let cur = speed > 1e-6 ? vscale(pr.vel, 1 / speed) : v3(0, 0, -1);
-    const goal = pr.homeOn !== undefined && (pr.homeOn >= 0 || pr.homeOn === BOSS_SHOT) ? this.homeGoal(pr.homeOn) : null;
+    const goal = pr.homeOn !== undefined && (pr.homeOn >= 0 || pr.homeOn === BOSS_SHOT) ? this.homeGoal(pr.homeOn, pr.pos) : null;
     if (!goal) { pr.homeOn = -1; return; } // nobody to chase: carry straight on
     const to = vsub(goal, pr.pos);
     const dist = vlen(to);
@@ -1384,8 +1384,9 @@ export class GameSim {
       this.applyDamage(v, cfg.dps * def.fireInterval * k, p.id, def.id, false, mid, push, true);
     }
     // The boss feels it too (it is far too heavy to be shoved).
-    if (this.boss && this.bossUp()) {
-      const mid = bossCentre(this.boss);
+    const near = this.bossAt(eye);
+    if (near) {
+      const mid = bossCentre(near);
       const to = vsub(mid, eye), d = Math.max(0, vlen(to) - 3); // (its chest is a few metres deep)
       if (d <= cfg.range && vdot(to, dir) / Math.max(1e-3, vlen(to)) >= cosCone) {
         this.hurtBoss(cfg.dps * def.fireInterval * power * (1 - (d / cfg.range) * 0.7), p.id, mid);
@@ -1603,9 +1604,19 @@ export class GameSim {
     };
   }
 
-  /** Is the boss there to be hit? */
+  /** The bodies of the boss that can be hit now: up, and above water (a swimmer under water cannot be hit). A pack has several. */
+  private bossTargets(): Boss[] {
+    return this.boss ? bossBodies(this.boss).filter((b) => b.hp > 0 && !b.hidden) : [];
+  }
+
+  /** Is the boss (any of a pack) there to be hit? */
   private bossUp(): boolean {
-    return !!this.boss && this.boss.hp > 0 && !this.boss.hidden; // (a swimmer under water cannot be hit)
+    return this.bossTargets().length > 0;
+  }
+
+  /** The body of the boss nearest a point that can be hit now, or null. */
+  private bossAt(at: Vec3): Boss | null {
+    return this.boss ? bossFocus(this.boss, at) : null;
   }
 
   /**
@@ -1614,23 +1625,28 @@ export class GameSim {
    * reach, a beam's width). null = it misses (or there is no boss).
    */
   private bossRay(o: Vec3, d: Vec3, max: number, pad = 0): { t: number; weak: number } | null {
-    if (!this.bossUp()) return null;
     let best: { t: number; weak: number } | null = null;
-    // In its own frame, where every part is its true size (a turn keeps distances as they are).
-    const lo = toBossFrame(this.boss!, o), ld = toBossFrame(this.boss!, d, true);
-    for (const b of bossParts(this.boss!)) {
-      const t = rayBox(lo, ld, b.min.x - pad, b.min.y - pad, b.min.z - pad, b.max.x + pad, b.max.y + pad, b.max.z + pad, best ? best.t : max);
-      if (t >= 0 && (!best || t < best.t || (t === best.t && b.weak > best.weak))) best = { t, weak: b.weak };
+    for (const body of this.bossTargets()) {
+      // In its own frame, where every part is its true size (a turn keeps distances as they are).
+      const lo = toBossFrame(body, o), ld = toBossFrame(body, d, true);
+      for (const b of bossParts(body)) {
+        const t = rayBox(lo, ld, b.min.x - pad, b.min.y - pad, b.min.z - pad, b.max.x + pad, b.max.y + pad, b.max.z + pad, best ? best.t : max);
+        if (t >= 0 && (!best || t < best.t || (t === best.t && b.weak > best.weak))) best = { t, weak: b.weak };
+      }
     }
     return best;
   }
 
   /** Distance from a point to the nearest part of the boss's body (Infinity: no boss). For blasts, clouds and traps. */
   private bossNear(at: Vec3): number {
-    if (!this.bossUp()) return Infinity;
+    return this.bossTargets().reduce((best, body) => Math.min(best, this.bodyNear(body, at)), Infinity);
+  }
+
+  /** Distance from a point to the nearest part of one body of the boss. */
+  private bodyNear(body: Boss, at: Vec3): number {
     let best = Infinity;
-    at = toBossFrame(this.boss!, at);
-    for (const b of bossParts(this.boss!)) {
+    at = toBossFrame(body, at);
+    for (const b of bossParts(body)) {
       const qx = Math.max(b.min.x, Math.min(at.x, b.max.x));
       const qy = Math.max(b.min.y, Math.min(at.y, b.max.y));
       const qz = Math.max(b.min.z, Math.min(at.z, b.max.z));
@@ -1645,24 +1661,29 @@ export class GameSim {
    * starts that stage; at zero it is beaten.
    */
   private hurtBoss(dmg: number, attacker: number, at: Vec3, mult = 1, weak = mult > 1): void {
-    const b = this.boss;
-    if (!b || b.hp <= 0 || dmg <= 0) return;
+    // (A pack: the one of them the blow landed on, the nearest to where it landed.)
+    const lead = this.boss;
+    const b = lead?.pack ? this.bossTargets().sort((x, y) => this.bodyNear(x, at) - this.bodyNear(y, at))[0] : lead;
+    if (!lead || !b || b.hp <= 0 || dmg <= 0) return;
     const by = this.getPlayer(attacker);
     if (by?.brain) dmg *= by.brain.skill.dealt;
     dmg = Math.round(dmg * mult);
     if (dmg <= 0) return;
     b.hp = Math.max(0, b.hp - dmg);
     this.events.push({ t: 'bosshit', attacker, damage: dmg, pos: vcopy(at), weak });
-    const stage = bossStage(b);
-    if (stage > b.stage && b.hp > 0) {
-      b.stage = stage;
-      this.events.push({ t: 'boss', kind: 'stage', pos: bossCentre(b), stage });
-      if (this.rules.downed) this.reviveAll(); // a new stage: the team is whole again
-    }
     if (b.hp <= 0) {
       b.attack = 'down';
       b.attackT = 0;
+      b.hidden = false;
       this.events.push({ t: 'boss', kind: 'down', pos: bossCentre(b) });
+    }
+    // A new stage (a pack's: one of them has fallen, and the others take it out on you).
+    const stage = bossStage(lead);
+    const still = bossBodies(lead).filter((x) => x.hp > 0);
+    if (stage > lead.stage && still.length) {
+      for (const x of bossBodies(lead)) x.stage = stage;
+      this.events.push({ t: 'boss', kind: 'stage', pos: bossCentre(still[0]), stage });
+      if (this.rules.downed) this.reviveAll(); // a new stage: the team is whole again
     }
   }
 
@@ -1985,8 +2006,9 @@ export class GameSim {
               if (d < best && this.world.traceRay(eye, c).fraction > 0.98) { best = d; target = p; }
             }
             // BOSS rooms: the boss, if it is nearer than anyone else it could shoot.
-            if (this.boss && this.bossUp()) {
-              const c = bossCentre(this.boss), to = vsub(c, eye), d = vlen(to);
+            const near = this.bossAt(eye);
+            if (near) {
+              const c = bossCentre(near), to = vsub(c, eye), d = vlen(to);
               const hb = d > 1e-3 ? this.bossRay(eye, vscale(to, 1 / d), d) : null;
               if (hb && hb.t < best && this.world.traceRay(eye, vma(eye, to, hb.t / d)).fraction > 0.98) {
                 const at = vma(eye, to, hb.t / d);

@@ -110,8 +110,11 @@ export class BossView {
     this.group.add(this.body);
   }
 
-  /** `look`: where the nearest player is, for a boss whose eyes follow them. */
-  update(b: Boss, time: number, dt: number, look?: Vec3): void {
+  /**
+   * `look`: where the nearest player is, for a boss whose eyes follow them. `hazards`: draw what it has
+   * set loose too (a pack's others share the first one's hazards: they are drawn once, with it).
+   */
+  update(b: Boss, time: number, dt: number, look?: Vec3, hazards = true): void {
     const def = BOSSES[b.kind];
     this.group.position.set(b.pos.x, b.pos.y, b.pos.z);
     this.group.rotation.y = b.yaw; // three's -z is the boss's forward, as for players
@@ -171,7 +174,7 @@ export class BossView {
       this.body.position.y = Math.sin(time * (1.6 + b.stage * 0.6)) * 0.08;
       this.body.rotation.x = b.attack === 'recover' ? -0.12 : 0;
     }
-    this.drawHazards(b, time);
+    if (hazards) this.drawHazards(b, time);
   }
 
   /**
@@ -409,6 +412,35 @@ export class BossView {
           (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : 0.2 * warnK;
           break;
         }
+        case 'tail': { // a tail rising out of a pool while it warns, then slamming down flat
+          const [stem, left, right, pool] = v.parts;
+          const top = live ? Math.max(0, 6 * (1 - (h.t - h.warn) / 0.25)) : -2 + 8 * Math.min(1, warnK * 1.3);
+          stem.position.set(h.x, floor - 2, h.z);
+          stem.scale.set(1, Math.max(0.01, top + 2), 1);
+          stem.rotation.y = h.id;
+          for (const f of [left, right]) {
+            f.visible = top > -1.9;
+            f.position.set(h.x, floor + top + 0.1, h.z);
+            f.rotation.set(0, h.id, Math.sin(time * 6) * 0.12 * (live ? 0 : 1)); // (it sways, raised)
+          }
+          stem.visible = top > -1.9;
+          pool.position.set(h.x, floor + 0.05, h.z);
+          pool.scale.set(h.size, 1, h.size);
+          (pool.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
+          break;
+        }
+        case 'jet': { // a thin line where it aims, then the jet itself, churning
+          const [beam, line] = v.parts;
+          const jt = BOSSES[b.kind].moves.jet!;
+          for (const m of [beam, line]) { m.position.set(h.x, floor + 0.04, h.z); m.rotation.y = h.axis ?? 0; }
+          line.scale.set(0.35, 1, h.size);
+          line.visible = !live;
+          (line.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.5 * warnK * pulse;
+          beam.visible = live;
+          beam.scale.set(jt.width * (0.9 + 0.15 * Math.sin(time * 30 + h.id)), 1.3 + 0.2 * Math.sin(time * 23), h.size);
+          (beam.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
+          break;
+        }
         case 'bubbles': { // bubbles boiling up where it is about to surface
           v.parts.forEach((m, i) => {
             const k = ((time * 1.3 + i * 0.37) % 1);
@@ -511,7 +543,8 @@ export class BossView {
     const parts: THREE.Mesh[] = [];
     switch (h.kind) {
       case 'ring':
-        if (h.axis === undefined) { parts.push(wallRing(HOT, 0.85)); break; }
+        // (the FOUNDRY's shockwave glows hot; the TIDECALLER's is water from its tail)
+        if (h.axis === undefined) { parts.push(wallRing(this.kind === 'tidecaller' ? 0xa8eef8 : HOT, 0.85)); break; }
         {
           // THE CARILLON's bell: a ring of sound, pale gold, open at the hour; and that hour lit on the floor
           // (its shape is made as it is drawn: see the ring in drawHazards).
@@ -632,6 +665,33 @@ export class BossView {
         const inner = new THREE.Mesh(new THREE.RingGeometry(0.3, 1, 32, 1, 0, Math.PI * 1.3), basic(0xd8ffff, 0.6));
         outer.rotation.x = inner.rotation.x = -Math.PI / 2;
         parts.push(outer, inner);
+        break;
+      }
+      case 'tail': {
+        // A tail rising out of the pool: its stem and the flukes on top, and the pool lit while it rises.
+        const stem = new THREE.BoxGeometry(1.1, 1, 1.4);
+        stem.translate(0, 0.5, 0);
+        // (each blade of the fluke swept up and out from the stem's top, as a whale's)
+        const blade = (side: number) => {
+          const g = new THREE.BoxGeometry(2.3, 0.32, 1.3);
+          g.translate(side * 1.1, 0, 0);
+          g.rotateZ(side * 0.4);
+          return g;
+        };
+        const pool = new THREE.PlaneGeometry(2, 2);
+        pool.rotateX(-Math.PI / 2);
+        parts.push(new THREE.Mesh(stem, basic(0x226464)), new THREE.Mesh(blade(-1), basic(0x2a7a74)), new THREE.Mesh(blade(1), basic(0x2a7a74)),
+          new THREE.Mesh(pool, basic(0x9ae8f0, 0.4)));
+        break;
+      }
+      case 'jet': {
+        // The jet along the floor (a box stretched out along its axis), and a thin line marking its aim while it warns.
+        const beam = new THREE.BoxGeometry(1, 1, 1);
+        beam.translate(0, 0.5, 0.5);
+        const line = new THREE.PlaneGeometry(1, 1);
+        line.rotateX(-Math.PI / 2);
+        line.translate(0, 0, 0.5);
+        parts.push(new THREE.Mesh(beam, basic(0xd8f8ff, 0.75)), new THREE.Mesh(line, basic(0x9ae8f0, 0.5)));
         break;
       }
       case 'bubbles':
