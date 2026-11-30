@@ -65,7 +65,8 @@ export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'til
 //   whirl    - a whirlpool round (x, z) dragging everyone in
 //   bubbles  - where a swimmer is about to come up (at `warn`)
 //   tail     - its tail rising out of its pool at (x, z), `size` across where it lands; it slams down at `warn`
-//   jet      - a jet of water from its pool at (x, z) towards `axis` (an angle from +z towards +x), `size` long, after player `target`
+//   jet      - a jet of water from its pool at (x, z) towards `axis` (an angle from +z towards +x), after player `target`:
+//              it comes down `size` m out, on ground `y` m high (jetStream), and splashes on a little past that
 
 export interface Hazard {
   id: number;
@@ -417,7 +418,7 @@ export function bossWind(b: Boss, p: Pick<Player, 'pos'>): { x: number; z: numbe
       // (its last stage's, there for good, pulls more gently: swim.pull)
       const wh = (BOSSES[b.kind].moves as TideMoves).whirl, dx = h.x - p.pos.x, dz = h.z - p.pos.z, d = Math.hypot(dx, dz);
       const pull = h.life >= FOREVER ? BOSSES[b.kind].swim!.pull : wh.pull;
-      if (d < wh.radius && d > 0.5) { x += (dx / d) * pull; z += (dz / d) * pull; }
+      if (d < h.size && d > 0.5) { x += (dx / d) * pull; z += (dz / d) * pull; } // (`size`: its reach)
     } else if (h.kind === 'tornado') {
       const tor = BOSSES[b.kind].tornado!, dx = h.x - p.pos.x, dz = h.z - p.pos.z, d = Math.hypot(dx, dz);
       if (d > tor.eye) { x += (dx / d) * tor.pull; z += (dz / d) * tor.pull; }
@@ -441,6 +442,15 @@ const standing = (p: Player) => p.alive && p.downT <= 0;
 /** A hazard's life that never runs out (a last stage's tornado or whirlpool). */
 const FOREVER = 1e6;
 
+/**
+ * How high a jet of water is, `along` m out from its pool: falling in a straight line from its mouth
+ * to where it comes down (`size` m out, on ground `y` m high), then running along that ground.
+ */
+export function jetStream(b: Pick<Boss, 'pos' | 'yaw' | 'kind'>, h: Pick<Hazard, 'size' | 'y'>, along: number): number {
+  const mouth = b.pos.y + 5.6, land = h.y + 0.5;
+  return along >= h.size ? land : mouth + (land - mouth) * Math.max(0, along) / Math.max(1, h.size);
+}
+
 /** One tick of the boss (host only): move, turn, make or carry on with a move, and step what it has set loose. */
 export function bossStep(b: Boss, w: BossWorld): void {
   if (b.attack === 'down') {
@@ -459,7 +469,7 @@ export function bossStep(b: Boss, w: BossWorld): void {
   // A swimmer's last stage: once it has the middle pool, a whirlpool round it for good.
   const sw = def.swim;
   if (sw && b.stage >= sw.finale && b.pool === 0 && b.attack !== 'glide' && !b.hazards.some((h) => h.kind === 'whirl' && h.life >= FOREVER)) {
-    add(b, { kind: 'whirl', x: sw.pools[0].x, y: def.arena.floor, z: sw.pools[0].z, warn: 1.5, life: FOREVER, size: tide(b.kind).whirl.radius, tick: 0 });
+    add(b, { kind: 'whirl', x: sw.pools[0].x, y: def.arena.floor, z: sw.pools[0].z, warn: 1.5, life: FOREVER, size: sw.whirl, tick: 0 });
   }
   stepHazards(b, w);
   // Turn to face the nearest player still standing.
@@ -504,7 +514,7 @@ export function bossStep(b: Boss, w: BossWorld): void {
   }
   // (Not while its jet is still going: its head is busy with that.)
   if (target && !jet && (b.cooldown -= DT) <= 0) {
-    const move = pickMove(b, w.rng);
+    const move = pickMove(b, w.rng, best);
     b.attack = move;
     b.attackT = 0;
     b.crack = 0;
@@ -697,10 +707,14 @@ function rest(b: Boss, w: BossWorld, rate: number): void {
 }
 
 /** Its next move: one of this stage's, by weight, never the same three times in a row. */
-function pickMove(b: Boss, rng: Rng): BossMove {
+function pickMove(b: Boss, rng: Rng, nearest = 0): BossMove {
   const table = BOSSES[b.kind].stageMoves[b.stage] ?? BOSSES[b.kind].stageMoves[0];
   const twice = b.last.length === 2 && b.last[0] === b.last[1] ? b.last[0] : undefined;
-  const options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice);
+  // (No bite at someone further than its neck reaches: something that reaches them instead.)
+  const bite = (BOSSES[b.kind].moves as TideMoves).bite;
+  const outOfReach = (m: BossMove) => m === 'bite' && !!bite && nearest > bite.reach;
+  let options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice && !outOfReach(m));
+  if (!options.length) options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice);
   const total = options.reduce((s, [, wgt]) => s + wgt, 0);
   let r = rng.next() * total;
   for (const [m, wgt] of options) if ((r -= wgt) < 0) return m;
@@ -1030,7 +1044,9 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
       // From its mouth, along the floor, at whoever it was facing.
       const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === b.target && standing(q));
       const axis = p ? Math.atan2(p.pos.x - b.pos.x, p.pos.z - b.pos.z) : b.yaw + Math.PI;
-      add(b, { kind: 'jet', x: b.pos.x, y: floor, z: b.pos.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live, size: jt.reach, tick: 0 });
+      const land = p ? Math.max(jt.near, Math.min(jt.reach, Math.hypot(p.pos.x - b.pos.x, p.pos.z - b.pos.z))) : 10;
+      const lx = b.pos.x + Math.sin(axis) * land, lz = b.pos.z + Math.cos(axis) * land;
+      add(b, { kind: 'jet', x: b.pos.x, y: w.ground(lx, lz), z: b.pos.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live, size: land, tick: 0 });
       b.yaw = axis + Math.PI; // (its head along the jet from the first moment)
       break;
     }
@@ -1283,16 +1299,23 @@ function stepHazards(b: Boss, w: BossWorld): void {
         const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === h.target);
         if (b.hidden || b.attack === 'glide' || b.attack === 'recover' || b.attack === 'down') { done = true; break; } // (it dived, swam off, or was knocked down)
         if (p && standing(p)) {
+          // It turns after them (slowly once it blasts), and reaches out or draws in to where they are, up on high ground or not.
           const want = Math.atan2(p.pos.x - h.x, p.pos.z - h.z), turn = (live ? jt.turn : jt.aim) * DT;
           h.axis! += Math.max(-turn, Math.min(turn, angleTo(h.axis!, want)));
+          const far = Math.max(jt.near, Math.min(jt.reach, Math.hypot(p.pos.x - h.x, p.pos.z - h.z)));
+          h.size += Math.max(-jt.draw * DT, Math.min(jt.draw * DT, far - h.size));
         }
+        h.y = w.ground(h.x + Math.sin(h.axis!) * h.size, h.z + Math.cos(h.axis!) * h.size);
         if (!live || (h.tick! -= DT) > 0) break;
         h.tick = jt.tick;
         const sx = Math.sin(h.axis!), sz = Math.cos(h.axis!);
         for (const q of w.players) {
-          if (!standing(q) || q.pos.y > floor + 2.2) continue;
+          if (!standing(q)) continue;
           const dx = q.pos.x - h.x, dz = q.pos.z - h.z, along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
-          if (along < 1.5 || along > h.size || across > jt.width / 2 + 0.35) continue;
+          if (along < 1.5 || along > h.size + jt.splash || across > jt.width / 2 + 0.35) continue;
+          // In the stream (falling from its mouth to where it lands), or in the splash past it.
+          const at = jetStream(b, h, along);
+          if (q.pos.y > at + 0.6 || q.pos.y + PLAYER.height < at - 0.6) continue;
           w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3(sx * 4, 1, sz * 4));
         }
         break;

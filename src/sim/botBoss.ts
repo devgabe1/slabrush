@@ -115,10 +115,10 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
         if (h.t < h.warn + 0.2 && Math.hypot(x - h.x, z - h.z) <= h.size + 1.2) return true;
         break;
       case 'jet': {
-        // In the jet's path, or near enough that it will swing onto it.
-        const sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), dx = x - h.x, dz = z - h.z;
+        // Where the jet comes down (high ground too) and splashes on, or near enough that it will swing onto it.
+        const jt = (def.moves as TideMoves).jet, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), dx = x - h.x, dz = z - h.z;
         const along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
-        if (y < floor + 2.2 && along > 0.5 && along < h.size + 1 && across < (def.moves as TideMoves).jet.width / 2 + 2) return true;
+        if (along > h.size - 4 && along < h.size + jt.splash + 1 && across < jt.width / 2 + 2) return true;
         break;
       }
       case 'lane': {
