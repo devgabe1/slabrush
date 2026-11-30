@@ -445,24 +445,24 @@ export class BossView {
           (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
           break;
         }
-        case 'jet': { // a thin line where it aims, then the jet itself, from its mouth down to the floor and along it
+        case 'jet': { // a thin line where it aims, then the jet itself: from its mouth down to where it lands (high ground too), splashing on
           const [fall, along, line] = v.parts;
-          const jt = BOSSES[b.kind].moves.jet!, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), land = 3.5;
+          const jt = BOSSES[b.kind].moves.jet!, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), land = h.size;
           const jaw = BOSSES[b.kind].parts.find((q) => q.name === 'jaw')!, [jx, jy, jz] = partAt(b, jaw);
           const mouth = fromBossFrame(b, jx, jy, jz + 1.2);
-          const p1 = new THREE.Vector3(h.x + sx * land, floor + 0.6, h.z + sz * land), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
+          const p1 = new THREE.Vector3(h.x + sx * land, h.y + 0.5, h.z + sz * land), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
           const d = p1.clone().sub(from), len = d.length();
           fall.position.copy(from);
           fall.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
           fall.scale.set(jt.width * 0.6, jt.width * 0.6, len);
-          along.position.set(p1.x, floor + 0.02, p1.z);
+          along.position.set(p1.x, h.y + 0.02, p1.z);
           along.rotation.set(0, h.axis ?? 0, 0);
-          along.scale.set(jt.width * (0.9 + 0.15 * Math.sin(time * 30 + h.id)), 1.3 + 0.2 * Math.sin(time * 23), Math.max(0.1, h.size - land));
+          along.scale.set(jt.width * (1.2 + 0.2 * Math.sin(time * 30 + h.id)), 1 + 0.3 * Math.sin(time * 23), jt.splash);
           fall.visible = along.visible = live;
           (along.material as THREE.MeshBasicMaterial).opacity = (fall.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
           line.position.set(h.x, floor + 0.05, h.z);
           line.rotation.set(0, h.axis ?? 0, 0);
-          line.scale.set(0.35, 1, h.size);
+          line.scale.set(0.35, 1, h.size + jt.splash);
           line.visible = !live;
           (line.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.5 * warnK * pulse;
           break;

@@ -140,13 +140,16 @@ export interface TideMoves {
   tail: { windup: number; warn: number; splash: number; start: number; speed: number; width: number; height: number; damage: number; push: number };
   /**
    * It rears back and its throat sac swells, glowing (the whole `windup`), then sprays a jet of water
-   * from its mouth along the floor, `reach` m long and `width` m wide, its head following the jet. The
+   * from its mouth down onto its target, wherever they stand (high ground too: no corner is out of
+   * its reach, `reach` m; never nearer than `near` m), `width` m wide, splashing on `splash` m past them;
+   * its head follows the jet, and it reaches out or draws in after them at `draw` m/s. The
    * jet follows its target: quickly (`aim` rad/s) for `warn` s, then at only `turn` rad/s while it
    * blasts for `live` s (keep running across it). Hurts every `tick` s. Put `crack` damage into the
    * swelling sac first and the jet never comes: it chokes, and its head crashes to the floor for
    * `stun` s (hit it there).
    */
-  jet: { windup: number; warn: number; live: number; reach: number; width: number; aim: number; turn: number; damage: number; tick: number; crack: number; stun: number };
+  jet: { windup: number; warn: number; live: number; reach: number; near: number; draw: number; splash: number; width: number;
+    aim: number; turn: number; damage: number; tick: number; crack: number; stun: number };
 }
 
 export interface BossMoves extends Partial<FoundryMoves>, Partial<StormMoves>, Partial<CarillonMoves>, Partial<TideMoves> {}
@@ -198,10 +201,11 @@ export interface BossDef {
    * deep, by stage, in m; only drawn, it hurts nobody) and it no longer hides between pools: it swims
    * through the flood to the next one in plain sight, at `glide` m/s, hittable, and whoever is in its
    * way is run down (`ram` damage, thrown). From stage `finale` it swims to the middle pool and stays
-   * there, and a whirlpool round it drags everyone in for good (`pull` m/s2; the whirl move's reach and churn).
+   * there, and a whirlpool round it drags everyone in for good (`pull` m/s2 out to `whirl` m, the whole
+   * temple: no corner to sit out the end in; the whirl move's churn).
    */
   swim?: { pools: { x: number; z: number; half: number }[]; stay: number; under: number; emerge: number; damage: number;
-    flood: number[]; glideFrom: number; glide: number; ram: number; finale: number; pull: number };
+    flood: number[]; glideFrom: number; glide: number; ram: number; finale: number; pull: number; whirl: number };
   /** High ground (points on top of it) where a bot can wait out a rising tide. */
   refuges?: [number, number, number][];
   parts: BossPart[];
@@ -383,7 +387,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     swim: {
       pools: [{ x: 0, z: 0, half: 3 }, { x: 0, z: -14, half: 2.5 }, { x: 0, z: 14, half: 2.5 }, { x: -14, z: 0, half: 2.5 }, { x: 14, z: 0, half: 2.5 }],
       stay: 7, under: 2.2, emerge: 1.3, damage: 30,
-      flood: [0, 0.3, 0.3], glideFrom: 1, glide: 6.5, ram: 25, finale: 2, pull: 3,
+      flood: [0, 0.3, 0.3], glideFrom: 1, glide: 6.5, ram: 25, finale: 2, pull: 3, whirl: 34,
     },
     // The corner terraces (1.6 m up) and the altars on them (3.2 m): see the SUNKEN ATRIUM in maps/bossArenas.ts.
     refuges: [[-19, 1.6, -14], [19, 1.6, -14], [-19, 1.6, 14], [19, 1.6, 14], [-19, 3.2, -19], [19, 3.2, -19], [-19, 3.2, 19], [19, 3.2, 19]],
@@ -398,13 +402,14 @@ export const BOSSES: Record<BossId, BossDef> = {
       { name: 'sac', at: [0, 4.3, 3.6], size: [1.5, 1.3, 1.3], weak: 3, color: 0xffd860, glow: true, during: ['jet'] },
     ],
     moves: {
-      bite: { windup: 1.1, reach: 15, width: 2.8, damage: 40, push: 11, recover: 1.7 },
+      // (its reach: from a side pool, into the corners, terraces and altars alike)
+      bite: { windup: 1.1, reach: 21, width: 2.8, damage: 40, push: 11, recover: 1.7 },
       spit: { windup: 0.7, flight: 1.1, radius: 2.4, damage: 26, count: 2, more: 1 },
       geyser: { windup: 0.6, warn: 1, radius: 1.9, launch: 17, damage: 18, count: 4, more: 1 },
       tide: { windup: 1, warn: 2, rise: 1.6, hold: 4.5, fall: 2, levels: [0.9, 1.1, 2.3], damage: 9, tick: 0.5 },
       whirl: { windup: 0.9, warn: 1.2, live: 6, pull: 7, radius: 15, churn: 3.5, damage: 12, tick: 0.5 },
       tail: { windup: 0.9, warn: 1.1, splash: 30, start: 3, speed: 8, width: 1.1, height: 0.5, damage: 22, push: 7 },
-      jet: { windup: 1.9, warn: 0.5, live: 3.2, reach: 20, width: 2, aim: 2.5, turn: 0.45, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
+      jet: { windup: 1.9, warn: 0.5, live: 3.2, reach: 30, near: 5, draw: 9, splash: 3, width: 2, aim: 2.5, turn: 0.45, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
     },
   },
 };

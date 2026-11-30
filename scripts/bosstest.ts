@@ -852,6 +852,64 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
   check('TIDECALLER: its head follows its jet', still.faced && moving.faced);
 }
 {
+  // No corner to sit the fight out in: up on a terrace or an altar, its jet comes down on you, its bite
+  // reaches you from a side pool, and in MAELSTROM its whirlpool drags at you. (High ground is still the
+  // way out of the tide.) It never wastes a bite on someone out of reach.
+  const sw = BOSSES.tidecaller.swim!;
+  const place = (sim: GameSim, pool: number) => { const b = sim.boss!; b.pool = pool; b.pos.x = sw.pools[pool].x; b.pos.z = sw.pools[pool].z; b.poolT = -99; return b; };
+  const corners: [string, number, number, number][] = [['terrace', 15, 1.62, 15], ['altar', 19, 3.22, 19]];
+  for (const [name, x, y, z] of corners) {
+    const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+    const b = place(sim, 4); // (the east pool, the nearest to that corner)
+    b.target = p.id;
+    hold(p, x, z, y);
+    force(sim, 'jet');
+    const jetHits = hitsOn(run(sim, [p], tmv.jet.warn + 1.5, () => hold(p, x, z, y)), p);
+    check(`TIDECALLER: on ${name === 'altar' ? 'an altar' : 'a corner terrace'} its jet still comes down on you`, jetHits >= 2, `${jetHits} hits`);
+    // Its bite, made the way it makes one (only bites to pick from), at someone up there.
+    const { sim: s2, team: [q] } = fight(1, false, 9, 'tidecaller');
+    const b2 = place(s2, 4);
+    const moves = BOSSES.tidecaller.stageMoves[0], saved = { ...moves };
+    for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+    moves.bite = 1;
+    b2.cooldown = 0;
+    const be = run(s2, [q], tmv.bite.windup + 0.5, () => { hold(q, x, z, y); s2.boss!.poolT = -99; }, true);
+    for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+    Object.assign(moves, saved);
+    check(`TIDECALLER: its bite reaches ${name === 'altar' ? 'an altar' : 'a corner terrace'} from the nearest pool`, hitsOn(be, q) >= 1);
+  }
+  {
+    // Under the falling stream, between its pool and where the jet comes down, you are not hit.
+    const { sim, team: [target, under] } = fight(2, true, 9, 'tidecaller');
+    const b = place(sim, 0);
+    b.target = target.id;
+    hold(target, 0, 19.5); hold(under, 0, 5); // (past the south pool, on the floor)
+    force(sim, 'jet');
+    sim.step();
+    // (It aims at the nearest: here, at whoever stands further out.)
+    const jet = b.hazards.find((h) => h.kind === 'jet')!;
+    jet.target = target.id; jet.axis = 0; jet.size = 19.5;
+    const e = run(sim, [target, under], tmv.jet.warn + 1.5, () => { hold(target, 0, 19.5); hold(under, 0, 5); });
+    check('TIDECALLER: the jet comes down where its target is, not on whoever stands under it', hitsOn(e, target) >= 2 && hitsOn(e, under) === 0, `${hitsOn(e, target)} / ${hitsOn(e, under)}`);
+  }
+  {
+    // MAELSTROM: its whirlpool reaches the altars.
+    const { sim, team: [p] } = fight(1, true, 7, 'tidecaller');
+    place(sim, 0);
+    toStage(sim, 2);
+    run(sim, [p], 3, () => hold(p, 19, 19, 3.22));
+    check('TIDECALLER: in MAELSTROM its whirlpool drags at you even on an altar', p.wind.x < 0 && p.wind.z < 0);
+  }
+  {
+    // Out of its neck's reach, it does something else.
+    const { sim, team: [p] } = fight(1, false, 3, 'tidecaller');
+    place(sim, 0);
+    const e = run(sim, [p], 60, () => { hold(p, 19, 19, 3.22); sim.boss!.poolT = -99; }, true);
+    const ups = e.filter((x) => x.t === 'boss' && x.kind === 'windup'), moves = ups.length, bites = ups.filter((x) => (x as { move?: string }).move === 'bite').length;
+    check('TIDECALLER: it never bites at someone out of its reach', moves >= 5 && bites === 0, `${bites} bites in ${moves} moves`);
+  }
+}
+{
   // Counterplay: its throat sac swells only while it winds up the jet. Shoot enough into it and the jet
   // never comes: it chokes, its head crashing to the floor in front of it for a while (hit it there).
   const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
