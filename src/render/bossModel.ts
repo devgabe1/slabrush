@@ -445,26 +445,23 @@ export class BossView {
           (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
           break;
         }
-        case 'jet': { // a thin line where it aims, then the jet itself: from its mouth down to where it lands (high ground too), splashing on
-          const [fall, along, line] = v.parts;
-          const jt = BOSSES[b.kind].moves.jet!, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), land = h.size;
+        case 'jet': { // a ring where it will come down; then the jet itself, from its mouth down onto that spot, splashing
+          const [fall, splash, mark] = v.parts;
+          const jt = BOSSES[b.kind].moves.jet!, lx = h.fx ?? h.x, lz = h.fz ?? h.z;
           const jaw = BOSSES[b.kind].parts.find((q) => q.name === 'jaw')!, [jx, jy, jz] = partAt(b, jaw);
           const mouth = fromBossFrame(b, jx, jy, jz + 1.2);
-          const p1 = new THREE.Vector3(h.x + sx * land, h.y + 0.5, h.z + sz * land), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
+          const p1 = new THREE.Vector3(lx, h.y + 0.3, lz), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
           const d = p1.clone().sub(from), len = d.length();
           fall.position.copy(from);
           fall.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
-          fall.scale.set(jt.width * 0.6, jt.width * 0.6, len);
-          along.position.set(p1.x, h.y + 0.02, p1.z);
-          along.rotation.set(0, h.axis ?? 0, 0);
-          along.scale.set(jt.width * (1.2 + 0.2 * Math.sin(time * 30 + h.id)), 1 + 0.3 * Math.sin(time * 23), jt.splash);
-          fall.visible = along.visible = live;
-          (along.material as THREE.MeshBasicMaterial).opacity = (fall.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
-          line.position.set(h.x, floor + 0.05, h.z);
-          line.rotation.set(0, h.axis ?? 0, 0);
-          line.scale.set(0.35, 1, h.size + jt.splash);
-          line.visible = !live;
-          (line.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.5 * warnK * pulse;
+          fall.scale.set(1.1, 1.1, len);
+          splash.position.set(lx, h.y, lz);
+          splash.scale.set(jt.radius * (0.95 + 0.08 * Math.sin(time * 30 + h.id)), 0.9 + 0.3 * Math.sin(time * 23), jt.radius * (0.95 + 0.08 * Math.sin(time * 27)));
+          fall.visible = splash.visible = live;
+          (splash.material as THREE.MeshBasicMaterial).opacity = (fall.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
+          mark.position.set(lx, h.y + 0.06, lz);
+          mark.scale.setScalar(jt.radius);
+          (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0.5 : 0.3 + 0.5 * warnK * pulse;
           break;
         }
         case 'bubbles': { // bubbles boiling up where it is about to surface
@@ -707,15 +704,12 @@ export class BossView {
         break;
       }
       case 'jet': {
-        // The jet: falling from its mouth to the floor, then along the floor; a thin line marking its aim first.
+        // The jet falling from its mouth (a box stretched from there to where it lands), its splash, and a ring where it lands.
         const fall = new THREE.BoxGeometry(1, 1, 1);
         fall.translate(0, 0, 0.5);
-        const along = new THREE.BoxGeometry(1, 1, 1);
-        along.translate(0, 0.5, 0.5);
-        const line = new THREE.PlaneGeometry(1, 1);
-        line.rotateX(-Math.PI / 2);
-        line.translate(0, 0, 0.5);
-        parts.push(new THREE.Mesh(fall, basic(0xd8f8ff, 0.8)), new THREE.Mesh(along, basic(0xd8f8ff, 0.75)), new THREE.Mesh(line, basic(0x9ae8f0, 0.5)));
+        const splash = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true);
+        splash.translate(0, 0.5, 0);
+        parts.push(new THREE.Mesh(fall, basic(0xd8f8ff, 0.8)), new THREE.Mesh(splash, basic(0xd8f8ff, 0.7)), floorRing(0.8, 0x9ae8f0));
         break;
       }
       case 'bubbles':

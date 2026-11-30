@@ -3,6 +3,7 @@
 // whole fight through a host and a client.
 import { BOSS, BOSSES, BOSS_END_DELAY, BOSS_IDS, BOSS_RETRY_DELAY, REVIVE, bossHp, bossRate, type BossId, type BossMove, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../src/config/boss';
 import { DT, MATCH, PLAYER, RULES_BOSS } from '../src/config/game';
+import { MOVE } from '../src/config/movement';
 import { WEAPONS, type WeaponId } from '../src/config/weapons';
 import { Rng } from '../src/core/rng';
 import { v3, vcopy, vlen, vsub, type Vec3 } from '../src/core/vec';
@@ -848,7 +849,6 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
   };
   const still = jetRun(false), moving = jetRun(true);
   check('TIDECALLER: its jet keeps hurting whoever stands in it', still.hits >= 5, `${still.hits} hits`);
-  check('TIDECALLER: run across it and it cannot keep up', moving.hits <= 2, `${moving.hits} hits`);
   check('TIDECALLER: its head follows its jet', still.faced && moving.faced);
 }
 {
@@ -888,7 +888,7 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
     sim.step();
     // (It aims at the nearest: here, at whoever stands further out.)
     const jet = b.hazards.find((h) => h.kind === 'jet')!;
-    jet.target = target.id; jet.axis = 0; jet.size = 19.5;
+    jet.target = target.id; jet.fx = 0; jet.fz = 19.5;
     const e = run(sim, [target, under], tmv.jet.warn + 1.5, () => { hold(target, 0, 19.5); hold(under, 0, 5); });
     check('TIDECALLER: the jet comes down where its target is, not on whoever stands under it', hitsOn(e, target) >= 2 && hitsOn(e, under) === 0, `${hitsOn(e, target)} / ${hitsOn(e, under)}`);
   }
@@ -908,6 +908,43 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
     const ups = e.filter((x) => x.t === 'boss' && x.kind === 'windup'), moves = ups.length, bites = ups.filter((x) => (x as { move?: string }).move === 'bite').length;
     check('TIDECALLER: it never bites at someone out of its reach', moves >= 5 && bites === 0, `${bites} bites in ${moves} moves`);
   }
+}
+{
+  // Its jet can be outrun anywhere: where it comes down chases you slower than you run, as slowly far off
+  // as close up. And close up is no hiding place: right by its pool, stand still and it comes down on you.
+  /** A player at (x, z) facing its jet, then running straight along +x at `speed` once the jet comes (0: standing still). */
+  const chase = (x: number, z: number, speed: number) => {
+    const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+    const b = sim.boss!;
+    b.poolT = -99;
+    hold(p, x, z);
+    b.target = p.id;
+    force(sim, 'jet');
+    let t = 0;
+    return hitsOn(run(sim, [p], tmv.jet.warn + tmv.jet.live, () => {
+      const j = sim.boss!.hazards.find((h) => h.kind === 'jet');
+      if (j) t += DT; // (off as soon as its mark appears)
+      hold(p, x + speed * Math.min(t, 2.5), z);
+    }), p);
+  };
+  const run90 = MOVE.runSpeed * 0.9;
+  check('TIDECALLER: right by its pool, standing still, its jet comes down on you', chase(0, 4, 0) >= 5);
+  check('TIDECALLER: right by its pool, run and it cannot catch you', chase(0, 4, run90) <= 2);
+  check('TIDECALLER: far off, run and it cannot catch you either', chase(0, 20, run90) <= 2);
+}
+{
+  // While it holds the tide in, it makes no other move: the high ground (an altar, in MAELSTROM) has no
+  // room to dodge a jet or spit, so the tide is all there is to get away from.
+  const { sim, team: [p] } = fight(1, false, 5, 'tidecaller');
+  const b = sim.boss!;
+  toStage(sim, 2);
+  b.poolT = -99;
+  force(sim, 'tide');
+  sim.step();
+  b.cooldown = 0;
+  const e = run(sim, [p], tmv.tide.warn + tmv.tide.rise + tmv.tide.hold - 0.2, () => { hold(p, 19, 19, 3.22); b.poolT = -99; }, true);
+  const ups = e.filter((x) => x.t === 'boss' && x.kind === 'windup');
+  check('TIDECALLER: while it holds the tide in, it makes no other move', ups.length === 0 && hitsOn(e, p) === 0, `${ups.length} moves, ${hitsOn(e, p)} hits`);
 }
 {
   // Counterplay: its throat sac swells only while it winds up the jet. Shoot enough into it and the jet
