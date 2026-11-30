@@ -1180,10 +1180,10 @@ export class App {
               else if (e.move === 'whirl') this.sfx.play('whirlpool', null, 1.3);
               break;
             case 'toll':
-              // The bell: a great ring of sound rolling out from the tower.
-              fx.explosion(e.pos, 9, false);
+              // A stroke of the bell: its ring of sound rolls out from the tower (several in a row, so a light shake each).
+              fx.explosion(e.pos, 6, false);
               this.sfx.play('bell', null, 2.6);
-              this.renderer.shake += 1.6;
+              this.renderer.shake += 0.6;
               break;
             case 'geyser':
               for (let k = 0; k < 5; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k * 1.5, z: e.pos.z }, 0xb8f4ff, 8, 4, 0.6, 0.09, 3);

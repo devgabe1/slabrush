@@ -8,7 +8,7 @@ import { Rng } from '../src/core/rng';
 import { v3, vcopy, vlen, vsub, type Vec3 } from '../src/core/vec';
 import { BOSS_ARENAS, arenaMapId, bossArena } from '../src/maps/bossArenas';
 import { HULL } from '../src/sim/pmove';
-import { bossBoxes, bossCentre, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
+import { bossBoxes, bossCentre, inRingGap, ringOf, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
 import { GameSim } from '../src/sim/game';
 import { playSolids } from '../src/sim/map';
 import { BTN, emptyCmd, type InputCmd, type Player } from '../src/sim/types';
@@ -622,17 +622,34 @@ const hitsOn = (events: ReturnType<typeof evs>, p: Player) => events.filter((e) 
   check('CARILLON: past the end of the hour hand, only the minute hand sweeps', e.filter((x) => x.t === 'hit' && x.victim === far.id && x.pos.y > 1).length === 0 && hitsOn(e, far) >= 1);
 }
 {
-  // The toll: whoever stands in a quiet circle is spared; everyone else is hurt. More players, more circles.
+  // The bell strikes the hour: a ring of sound rolls out for each stroke, with a gap at its hour.
+  // On the floor it hits you; jump it, or stand in its gap, and it passes you by.
   const { sim, team } = fight(3, false, 4, 'carillon');
-  const [inside, outside] = team;
+  const [still, air, gap] = team;
   force(sim, 'toll');
   sim.step();
-  const circles = sim.boss!.hazards.filter((h) => h.kind === 'quiet');
-  check('CARILLON: quiet circles light up before the toll, more for more players', circles.length === cmv.toll.circles + cmv.toll.more * 1, `${circles.length} for 3`);
-  const q = circles[0];
-  const e = run(sim, team, cmv.toll.warn + 0.3, () => { hold(inside, q.x, q.z); hold(outside, -q.x, -q.z); });
-  check('CARILLON: in a quiet circle the toll spares you', hitsOn(e, inside) === 0);
-  check('CARILLON: anywhere else it hurts', hitsOn(e, outside) === 1 && e.some((x) => x.t === 'boss' && x.kind === 'toll'));
+  const rings = sim.boss!.hazards.filter((h) => h.kind === 'ring');
+  check('CARILLON: the bell strikes the hour, a ring of sound for each stroke', rings.length === cmv.toll.strikes[0], `${rings.length} rings`);
+  check('CARILLON: each ring leaves a gap at a different hour from the last',
+    rings.every((h, i) => h.axis !== undefined && (i === 0 || Math.abs(Math.sin((h.axis - rings[i - 1].axis!) / 2)) > 0.2)));
+  const R = 12, rg = ringOf('carillon');
+  const at = (a: number) => [R * Math.sin(a), R * Math.cos(a)] as const;
+  let away = 0;
+  for (let a = 0; a < Math.PI * 2; a += 0.05) {
+    const [x, z] = at(a);
+    if (rings.every((h) => !inRingGap(h, rg.opening + 0.3, x, z))) { away = a; break; }
+  }
+  const [sx, sz] = at(away), [ax, az] = at(away + 0.15), [gx, gz] = at(rings[0].axis!);
+  // Until the first ring is past them (the second is not out that far yet).
+  const e = run(sim, team, rings[0].warn + (R + 1 - rg.start) / rg.speed, () => {
+    hold(still, sx, sz); hold(air, ax, az, rg.height + 0.15); hold(gap, gx, gz);
+  });
+  check('CARILLON: on the floor, the ring of sound hits you', hitsOn(e, still) === 1, `${hitsOn(e, still)} hits`);
+  check('CARILLON: jump the ring and it passes under you', hitsOn(e, air) === 0);
+  check('CARILLON: stand in its gap and it passes you by', hitsOn(e, gap) === 0);
+  const rest = run(sim, team, 8);
+  check('CARILLON: the bell sounds once for each stroke', e.concat(rest).filter((x) => x.t === 'boss' && x.kind === 'toll').length === rings.length);
+  check('CARILLON: the rings are gone once they have crossed the square', !sim.boss!.hazards.some((h) => h.kind === 'ring'));
 }
 {
   // The pendulum sweeps its lane, and only its lane.
@@ -682,19 +699,21 @@ const hitsOn = (events: ReturnType<typeof evs>, p: Player) => events.filter((e) 
   check('CARILLON: its clock hands never cross', worst > Math.PI - 0.01, `closest ${worst.toFixed(2)} rad apart`);
 }
 {
-  // Fair: wherever everyone is when the toll comes (corners, behind the tower), a quiet circle lies within a short run of each.
-  let worstRun = 0;
+  // Fair: the bell asks nothing of where you stand (a jump clears every ring anywhere), it strikes more
+  // often later on, and its gaps are wide enough to stand in out on the square.
+  const counts = new Set<number>();
+  let narrowest = Infinity;
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-    const { sim, team } = fight(6, false, seed, 'carillon');
-    const places = [[-20, -20], [20, 20], [-20, 20], [20, -20], [0, 18], [0, -18]];
-    team.forEach((p, i) => { p.pos = v3(places[i][0], 0.02, places[i][1]); });
+    const { sim } = fight(2, false, seed, 'carillon');
+    toStage(sim, 2);
     force(sim, 'toll');
     sim.step();
-    const circles = sim.boss!.hazards.filter((h) => h.kind === 'quiet');
-    for (const p of team) worstRun = Math.max(worstRun, Math.min(...circles.map((q) => Math.hypot(q.x - p.pos.x, q.z - p.pos.z) - q.size)));
+    counts.add(sim.boss!.hazards.filter((h) => h.kind === 'ring').length);
+    narrowest = Math.min(narrowest, 8 * ringOf('carillon').opening);
   }
-  // (running at 8 m/s, with the warning less a moment to notice it)
-  check('CARILLON: a quiet circle is always within reach before the bell', worstRun < 8 * (cmv.toll.warn - 0.8), `the longest run ${worstRun.toFixed(1)} m`);
+  check('CARILLON: at MIDNIGHT the bell strikes more often', counts.size === 1 && counts.has(cmv.toll.strikes[2]) && cmv.toll.strikes[2] > cmv.toll.strikes[0]);
+  check('CARILLON: a ring is low enough to jump', ringOf('carillon').height < 0.7);
+  check('CARILLON: its gap is wide enough to stand in, 8 m out', narrowest >= 3, `${narrowest.toFixed(1)} m`);
 }
 {
   // It stands on its plinth, not in it: nothing of it below the plinth's top (it turns on a round turntable there).

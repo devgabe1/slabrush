@@ -1,7 +1,7 @@
 import { BOSSES, REVIVE, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
 import { PLAYER } from '../config/game';
 import { v3, type Vec3 } from '../core/vec';
-import { bossParts, cogAt, fromBossFrame, handAngles, spinAngle, squeezeRadius, toBossFrame, waveAt, type Boss, type Hazard } from './boss';
+import { bossParts, cogAt, inRingGap, ringOf, fromBossFrame, handAngles, spinAngle, squeezeRadius, toBossFrame, waveAt, type Boss, type Hazard } from './boss';
 import { allies, type Player } from './types';
 import type { World } from './world';
 
@@ -84,12 +84,6 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
       case 'slag':
         if (Math.hypot(x - h.x, z - h.z) < 3.5) return true;
         break;
-      case 'toll': {
-        // The bell is coming: anywhere outside a quiet circle.
-        const quiet = boss.hazards.filter((q) => q.kind === 'quiet');
-        if (!quiet.some((q) => Math.hypot(x - q.x, z - q.z) <= q.size - 0.6)) return true;
-        break;
-      }
       case 'pendulum': {
         // Anywhere in the pendulum's lane, along the whole of its swing.
         const pd = (def.moves as CarillonMoves).pendulum;
@@ -158,7 +152,8 @@ export function mustJump(boss: Boss, p: Player, reaction: number): boolean {
     switch (h.kind) {
       case 'ring': {
         if (h.t < h.warn) break; // (the next in a train of them: not out yet)
-        const rg = (def.moves as FoundryMoves).slam.ring, dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+        const rg = ringOf(boss.kind), dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+        if (inRingGap(h, rg.opening, p.pos.x, p.pos.z)) break; // (in the bell's gap: it passes by)
         const towards = -(p.vel.x * dx + p.vel.z * dz) / d; // running in to meet it
         if (due(d - h.size, rg.speed + towards, rg.width / 2)) return true;
         break;
@@ -209,8 +204,7 @@ export function safeSpot(boss: Boss, p: Player, reaction: number, ground: (x: nu
       cands.push(v3(p.pos.x + Math.cos(a) * r, p.pos.y, p.pos.z + Math.sin(a) * r));
     }
   }
-  // Quiet circles (the bell is coming), and high ground (the tide is).
-  for (const q of boss.hazards) if (q.kind === 'quiet') cands.push(v3(q.x, def.arena.floor, q.z));
+  // High ground (the tide is coming).
   for (const [rx, ry, rz] of def.refuges ?? []) cands.push(v3(rx, ry, rz));
   // The STORMWING's platforms, and the bridges between them (halfway between two that are a bridge apart).
   const ps = def.arena.platforms ?? [];
@@ -343,8 +337,8 @@ export function waveComing(boss: Boss, p: Player, near = 4): boolean {
   if (p.pos.y > floor + 1.2) return false;
   for (const h of boss.hazards) {
     if (h.kind === 'ring' && h.t >= h.warn) {
-      const rg = (def.moves as FoundryMoves).slam.ring, ahead = Math.hypot(p.pos.x - h.x, p.pos.z - h.z) - h.size;
-      if (ahead > -rg.width && ahead < near) return true;
+      const rg = ringOf(boss.kind), ahead = Math.hypot(p.pos.x - h.x, p.pos.z - h.z) - h.size;
+      if (ahead > -rg.width && ahead < near && !inRingGap(h, rg.opening, p.pos.x, p.pos.z)) return true;
     } else if (h.kind === 'hands' && h.t >= h.warn) {
       // A clock hand about to pass: stand and jump it, or crouch under it.
       const r = Math.hypot(p.pos.x - h.x, p.pos.z - h.z), hd = (def.moves as CarillonMoves).hands;
