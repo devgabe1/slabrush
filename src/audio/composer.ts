@@ -1,5 +1,5 @@
 import { Rng } from '../core/rng';
-import { MUSIC, type BossTheme } from '../config/music';
+import { MUSIC } from '../config/music';
 
 // The soundtrack's composer. It writes a song while it plays, one bar at a
 // time, and the synth (music.ts) turns each bar into sound. Nothing here
@@ -19,13 +19,13 @@ import { MUSIC, type BossTheme } from '../config/music';
 // arpeggios and synth pads in the quiet parts. All of it is written here from
 // scale rules; no existing melody is used.
 //
-// A boss's theme (BOSS_THEMES) is a battle song whose identity is fixed: its
-// key, tempo, meter, riffs and main melody come from the theme, so the same
-// theme is heard every time that boss is fought. The arrangement still comes
-// from the song's own seed, so it is never played the same way twice.
+// The bosses' theme songs are written apart, in bossThemes.ts: each has its own
+// riffs, drums and form, not this composer's with other settings.
 
 export type Mood = 'menu' | 'match';
-export type Part = 'kick' | 'snare' | 'hat' | 'crash' | 'tom' | 'bass' | 'rhythm' | 'lead' | 'clean' | 'pad';
+export type Part = 'kick' | 'snare' | 'hat' | 'crash' | 'tom' | 'bass' | 'rhythm' | 'lead' | 'clean' | 'pad'
+  // Only the boss themes (bossThemes.ts) use these: each boss's own sound.
+  | 'anvil' | 'bell' | 'tick' | 'wind' | 'wave';
 export type SectionKind = 'intro' | 'build' | 'verse' | 'chorus' | 'break' | 'solo' | 'ambient' | 'outro';
 
 export interface MusicNote {
@@ -55,13 +55,13 @@ export interface Bar {
   notes: MusicNote[];
 }
 
-interface Section { kind: SectionKind; bars: number; intensity: number }
+export interface Section { kind: SectionKind; bars: number; intensity: number }
 /** One step of a riff: a muted chug, a ringing power chord, a rest, or holding the last chord. */
 interface RiffStep { kind: 'chug' | 'chord' | 'rest' | 'hold'; deg: number }
 interface MelodyNote { step: number; len: number; off: number; bend: number }
 
 /** Scales a song may be in, as semitones from the root. All dark: minor modes. */
-const MODES: Record<string, readonly number[]> = {
+export const MODES: Record<string, readonly number[]> = {
   aeolian: [0, 2, 3, 5, 7, 8, 10],
   phrygian: [0, 1, 3, 5, 7, 8, 10],
   dorian: [0, 2, 3, 5, 7, 9, 10],
@@ -69,15 +69,26 @@ const MODES: Record<string, readonly number[]> = {
   phrygianDominant: [0, 1, 4, 5, 7, 8, 10],
 };
 
-export class Composer {
+/** What the synth plays: a song that hands out its bars one at a time (Composer, or a boss's theme). */
+export interface SongWriter {
+  readonly mood: Mood;
+  readonly bpm: number;
+  readonly steps: number;
+  readonly root: number;
+  readonly modeName: string;
+  readonly form: readonly Section[];
+  /** Seconds the whole song lasts. */
+  readonly length: number;
+  nextBar(): Bar | null;
+}
+
+export class Composer implements SongWriter {
   readonly mood: Mood;
   readonly bpm: number;
   readonly steps: number;
   readonly root: number;
   readonly modeName: string;
   readonly form: Section[];
-  /** A boss's theme, or null for an ordinary song. */
-  readonly theme: BossTheme | null;
   private rng: Rng;
   private scale: readonly number[];
   /** Accent groups of a bar for the guitars (3+3+2...) and for the drums. */
@@ -100,38 +111,25 @@ export class Composer {
   /** The solo's last note (scale degree above the lead's base), so it moves on from where it was. */
   private soloDeg = 7;
 
-  /** `theme`: a boss's theme song (always a battle song); `seed` then only picks its arrangement. */
-  constructor(seed: number, mood: Mood, theme?: BossTheme) {
-    // A theme writes its fixed part from its own motif; an ordinary song from its seed.
-    // (An ordinary song draws exactly as it always has, so song numbers keep their songs.)
-    const rng = (this.rng = new Rng(theme ? theme.motif : seed));
-    this.theme = theme ?? null;
-    this.mood = theme ? 'match' : mood;
-    if (theme) {
-      this.bpm = theme.bpm;
-      this.steps = theme.steps;
-      this.root = theme.root;
-      this.modeName = theme.mode;
-    } else {
-      const [lo, hi] = mood === 'match' ? MUSIC.matchBpm : MUSIC.menuBpm;
-      this.bpm = Math.round(rng.range(lo, hi));
-      // Battle songs are mostly in 4/4, sometimes 7/8 or 3/4; menu songs in 4/4 or 3/4.
-      this.steps = mood === 'match' ? rng.pick([16, 16, 16, 14, 12]) : rng.pick([16, 16, 12]);
-      this.root = rng.pick(MUSIC.tunings);
-      this.modeName = rng.pick(Object.keys(MODES));
-    }
+  constructor(seed: number, mood: Mood) {
+    const rng = (this.rng = new Rng(seed));
+    this.mood = mood;
+    const [lo, hi] = mood === 'match' ? MUSIC.matchBpm : MUSIC.menuBpm;
+    this.bpm = Math.round(rng.range(lo, hi));
+    // Battle songs are mostly in 4/4, sometimes 7/8 or 3/4; menu songs in 4/4 or 3/4.
+    this.steps = mood === 'match' ? rng.pick([16, 16, 16, 14, 12]) : rng.pick([16, 16, 12]);
+    this.root = rng.pick(MUSIC.tunings);
+    this.modeName = rng.pick(Object.keys(MODES));
     this.scale = MODES[this.modeName];
     this.groups = this.accentGroups();
     this.drumGroups = { 16: [4, 4, 4, 4], 14: [4, 4, 3, 3], 12: [3, 3, 3, 3] }[this.steps] ?? [4, 4, 4, 4];
     this.chorusProg = this.progression(true);
     this.verseProg = this.progression(false);
-    this.riffA = this.writeRiff(theme?.riff ?? 0.55);
+    this.riffA = this.writeRiff(0.55);
     this.riffB = this.writeRiff(0.3);
     this.melody = this.writeMelody();
     this.arp = Array.from({ length: 8 }, (_, i) => (i === 0 ? 0 : rng.pick([0, 2, 4, 7, 9, 4, 2])));
     this.arpRate = this.steps === 12 ? 3 : 2;
-    // From here on (the form, the variations, the solos) a theme follows the song's seed.
-    if (theme) this.rng = new Rng(seed);
     this.form = this.writeForm();
   }
 
@@ -239,15 +237,9 @@ export class Composer {
     const form: Section[] = [];
     const add = (kind: SectionKind, bars: number, intensity: number) => form.push({ kind, bars, intensity });
     const total = () => form.reduce((n, s) => n + s.bars, 0);
-    if (match && this.theme) {
-      // A boss's theme comes straight in: a short build, then its main melody over the full band.
-      add('build', 4, 1);
-      add('chorus', 8, 3);
-    } else if (match) {
+    if (match) {
       if (r.next() < 0.6) add('intro', r.pick([4, 8]), r.pick([0, 1]));
       add('build', 4, 1);
-    }
-    if (match) {
       let kind: SectionKind = 'verse';
       let solos = 0;
       while (total() < target) {
@@ -330,7 +322,7 @@ export class Composer {
     const fillFrom = last && this.si < this.form.length - 1 && lvl >= 1 ? S - (lvl >= 2 ? r.pick([4, 6]) : 4) : S;
     const backbeats = this.drumGroups.map((_, i) => this.drumGroups.slice(0, i).reduce((a, b) => a + b, 0)).filter((_, i) => i % 2 === 1);
     const half = Math.floor(S / 2);
-    const halfTime = lvl === 1 || sec.kind === 'break' || (!!this.theme?.halfTime && sec.kind === 'verse');
+    const halfTime = lvl === 1 || sec.kind === 'break';
 
     if (sec.kind === 'build') {
       // A build: quarter kicks, then a snare roll that swells into the next section.
@@ -458,18 +450,6 @@ export class Composer {
       const b = this.root + 12;
       const fade = sec.kind === 'outro' ? 1 - this.bi / sec.bars : 1;
       out.push({ part: 'pad', step: 0, len: S * per, midi: [chord, chord + 2, chord + 4].map((d) => this.note(d, b)), vel: padVel * fade });
-    }
-    // Bells: in a theme with a chime, the clean guitar doubles the main melody and tolls the root through the build.
-    if (this.theme?.chime) {
-      if (sec.kind === 'chorus') {
-        const off = (this.bi % 2) * S;
-        for (const m of this.melodyNow) {
-          if (m.step < off || m.step >= off + S) continue;
-          out.push({ part: 'clean', step: m.step - off, len: m.len + 2, midi: [this.lead(chord + m.off)], vel: 0.5 });
-        }
-      } else if (sec.kind === 'build') {
-        out.push({ part: 'clean', step: 0, len: S, midi: [this.root + 24], vel: 0.6 });
-      }
     }
     const arp = sec.kind === 'intro' || sec.kind === 'ambient' || sec.kind === 'break' || sec.kind === 'outro' || (sec.kind === 'build' && this.mood === 'menu');
     if (!arp) return;

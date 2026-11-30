@@ -1,6 +1,7 @@
-import { BOSS_THEMES, MUSIC } from '../config/music';
+import { MUSIC } from '../config/music';
 import type { BossId } from '../config/boss';
-import { Composer, SONG_MAX, pickSong, songId, type Bar, type Mood, type MusicNote, type SongFilter, type SongRef } from './composer';
+import { bossSong } from './bossThemes';
+import { Composer, SONG_MAX, pickSong, songId, type SongWriter, type Bar, type Mood, type MusicNote, type SongFilter, type SongRef } from './composer';
 import { loudness } from './sfx';
 
 // The soundtrack's synth: plays the bars the composer writes (composer.ts).
@@ -19,6 +20,9 @@ import { loudness } from './sfx';
 //   - the lead is a sustained oscillator pair with bends and late vibrato, less
 //     driven, with a delay and reverb
 //   - quiet parts are clean plucked arpeggios and slow detuned-saw pads
+//   - the boss themes add their own: an anvil (inharmonic metal partials), bells
+//     (FM, an inharmonic ratio), a clock's tick, wind and waves (noise swept
+//     through a filter)
 // Each song gets its own chain (and its own reverb), so a song fades out as a
 // whole while the next one starts.
 
@@ -69,7 +73,7 @@ export class Music {
   private mood: MusicMood = 'off';
   /** The boss being fought: in battle, its theme plays instead of ordinary battle songs. */
   private boss: BossId | null = null;
-  private song: { composer: Composer; chain: Chain; id: string; start: number; boss?: BossId } | null = null;
+  private song: { composer: SongWriter; chain: Chain; id: string; start: number; boss?: BossId } | null = null;
   /** The player's likes and blocks (from the settings). */
   private taste: SongFilter = { liked: [], blocked: [], favouritesOnly: false };
   /** Songs heard, oldest first, and where in that list we are (PREV steps back, NEXT forward again). */
@@ -299,7 +303,7 @@ export class Music {
     // Every song fades in, so the music never starts with a jump (the first click, a match starting).
     chain.gain.gain.setValueAtTime(0, at);
     chain.gain.gain.linearRampToValueAtTime(1, at + MUSIC.fadeIn);
-    const composer = new Composer(ref.seed, ref.mood, ref.boss && BOSS_THEMES[ref.boss]);
+    const composer = ref.boss ? bossSong(ref.boss, ref.seed) : new Composer(ref.seed, ref.mood);
     const id = ref.boss ? `${ref.boss}-${ref.seed}` : songId(ref.mood, ref.seed);
     this.song = { composer, chain, id, start: at, ...(ref.boss ? { boss: ref.boss } : {}) };
     this.nextAt = at;
@@ -322,7 +326,7 @@ export class Music {
     m.setup(ctx);
     m.out.connect(ctx.destination);
     const chain = m.buildChain(m.out, mood);
-    const c = new Composer(seed, mood, boss && BOSS_THEMES[boss]);
+    const c = boss ? bossSong(boss, seed) : new Composer(seed, mood);
     // Bars are added while it renders, a little ahead, as live play does: all
     // of them up front would keep thousands of nodes waiting in the graph.
     let t = 0.05;
@@ -452,6 +456,11 @@ export class Music {
         case 'clean': this.pluckNote(chain.clean, n.midi[0], t, dur + 0.6, n.vel * 0.8, 0.5, 0); break;
         case 'pad': this.pad(chain.pad, n, t, dur); break;
         case 'bass': this.bass(chain.bass, n, t, dur); break;
+        case 'anvil': this.anvil(chain, n, t); break;
+        case 'bell': this.bell(chain.clean, n, t, dur); break;
+        case 'tick': this.sweep(chain.drums, 'triangle', mtof(n.midi[0]), mtof(n.midi[0]) * 0.8, t, 0.05, n.vel * 0.35); this.noise(chain.kit.click, t, 0.01, n.vel * 0.3); break;
+        case 'wind': this.gust(chain.pad, t, dur, n.vel * 1.6, 260, 1400, 2); break;
+        case 'wave': this.gust(chain.pad, t, dur, n.vel * 0.7, 160, 900, 0.8); break;
         default: this.drum(chain, n, t, dur);
       }
     }
@@ -620,6 +629,66 @@ export class Music {
         break;
       }
     }
+  }
+
+  /** Struck metal: a few inharmonic partials, the high ones dying first, and a click. */
+  private anvil(chain: Chain, n: MusicNote, t: number): void {
+    const ctx = this.ctx!;
+    const f = mtof(n.midi[0] ?? 57);
+    for (const [ratio, vol, decay] of [[1, 1, 1.1], [2.32, 0.6, 0.7], [4.25, 0.35, 0.4], [6.63, 0.2, 0.25]] as const) {
+      const o = ctx.createOscillator();
+      o.frequency.value = f * ratio;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(n.vel * 0.34 * vol, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + decay);
+      o.connect(g).connect(chain.drums);
+      o.start(t);
+      o.stop(t + decay + 0.05);
+    }
+    this.noise(chain.kit.click, t, 0.02, n.vel * 0.4);
+  }
+
+  /** A bell: a sine frequency-modulated at an inharmonic ratio, the modulation fading so it starts bright and hums. */
+  private bell(dest: AudioNode, n: MusicNote, t: number, dur: number): void {
+    const ctx = this.ctx!;
+    const f = mtof(n.midi[0]);
+    const ring = Math.max(1.5, dur + 1.2);
+    const car = ctx.createOscillator();
+    car.frequency.value = f;
+    const mod = ctx.createOscillator();
+    mod.frequency.value = f * 1.4;
+    const idx = ctx.createGain();
+    idx.gain.setValueAtTime(f * 2.2, t);
+    idx.gain.exponentialRampToValueAtTime(f * 0.05, t + ring * 0.6);
+    mod.connect(idx).connect(car.frequency);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(n.vel * 0.22, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + ring);
+    car.connect(g).connect(dest);
+    for (const o of [car, mod]) { o.start(t); o.stop(t + ring + 0.05); }
+  }
+
+  /** Wind or a wave: noise through a band-pass sweeping up and back down while it swells and fades. */
+  private gust(dest: AudioNode, t: number, dur: number, vol: number, lo: number, hi: number, q: number): void {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = q;
+    f.frequency.setValueAtTime(lo, t);
+    f.frequency.exponentialRampToValueAtTime(hi, t + dur * 0.45);
+    f.frequency.exponentialRampToValueAtTime(lo, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + dur * 0.45);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(dest);
+    src.start(t, Math.random() * 0.5);
+    src.stop(t + dur + 0.05);
   }
 
   private sweep(dest: AudioNode, type: OscillatorType, f0: number, f1: number, t: number, dur: number, vol: number): void {
