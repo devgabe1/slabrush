@@ -9,7 +9,7 @@ import { EDGE, navFor, type NavPoint } from './nav';
 import { HULL } from './pmove';
 import { BTN, allies, type InputCmd, type Pickup, type Player, type Zone } from './types';
 import type { World } from './world';
-import { bossBodies, bossFocus, type Boss } from './boss';
+import type { Boss } from './boss';
 import { bossAim, canRevive, crawlTo, dodge, fallenAlly, inDanger, mustDuck, mustJump, safeSpot, standOff, waveComing } from './botBoss';
 
 // Battle bots. A bot is an ordinary player whose InputCmds come from here
@@ -248,10 +248,8 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
   const freeHand = !p.weapons[0] || !p.weapons[1];
 
   // ---- 2b. the boss (BOSS rooms): its target when there is no enemy among the players
-  // (A pack: its hazards are all on `boss`; it aims at, and fights from near, the nearest of them it can hit: `foe`.)
-  const boss = v.boss && bossBodies(v.boss).some((x) => x.hp > 0) ? v.boss : null;
-  const foe = boss ? bossFocus(boss, p.pos) ?? boss : null;
-  const bossAt = foe && !target && p.downT <= 0 ? bossAim(v.world, foe, eye) : null;
+  const boss = v.boss && v.boss.hp > 0 ? v.boss : null;
+  const bossAt = boss && !target && p.downT <= 0 ? bossAim(v.world, boss, eye) : null;
   if (bossAt) {
     if (b.target !== BOSS_TARGET) {
       // The first look at it is a rough one, as at anyone.
@@ -336,7 +334,7 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
   }
   if (!goal && boss) {
     // BOSS rooms: where to fight it from (never somewhere marked: then the nearest safe spot, or where it stands).
-    let spot = standOff(foe ?? boss, p, !def || def.kind === 'melee');
+    let spot = standOff(boss, p, !def || def.kind === 'melee');
     if (inDanger(boss, spot.x, spot.y, spot.z, s.reaction)) spot = safeSpot(boss, p, s.reaction, (x, y, z) => safeGround(v, x, y, z)) ?? vcopy(p.pos);
     goal = spot;
     wantDist = 0;

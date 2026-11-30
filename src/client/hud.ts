@@ -1,5 +1,4 @@
 import { BOSSES, REVIVE } from '../config/boss';
-import { bossBodies, bossDone, bossLife } from '../sim/boss';
 
 /** Seconds a new boss stage's name stays across the screen. */
 const STAGE_BANNER = 3;
@@ -401,18 +400,14 @@ export class Hud {
     if (this.el.racers.innerHTML) this.el.racers.innerHTML = '';
     if (this.el.zone.textContent) this.el.zone.textContent = '';
 
-    // The bar: what is left of it, a notch at each stage's line, the stage it is in. A pack (the
-    // TIDECALLER's serpents): a bar each, side by side (each that falls brings on the next stage).
-    const life = b ? bossLife(b) : { hp: 1, max: 1 };
-    const left = life.hp / life.max;
+    // The bar: what is left of it, a notch at each stage's line, the stage it is in.
+    const left = b ? b.hp / b.maxHp : 1;
     const stages = BOSSES[fight.id].stages;
     const stage = b?.stage ?? 0;
     const notches = stages.map((x) => `<s style="left:${(x * 100).toFixed(1)}%"></s>`).join('');
     const pips = [0, ...stages].map((_, i) => `<u class="${i <= stage ? 'on' : ''}"></u>`).join('');
-    const bar = b?.pack
-      ? `<div class="packhp">${bossBodies(b).map((x) => `<div class="hp ${x.hp <= 0 ? 'fallen' : ''}"><i style="width:${(Math.max(0, x.hp / x.maxHp) * 100).toFixed(1)}%"></i></div>`).join('')}</div>`
-      : `<div class="hp"><i style="width:${(left * 100).toFixed(1)}%"></i>${notches}</div>`;
-    const scores = `<div class="bossbar ${b && bossDone(b) >= 0 ? 'down' : ''}"><span>${bossName}</span><em>${pips}</em>${bar}</div>`;
+    const scores = `<div class="bossbar ${b?.attack === 'down' ? 'down' : ''}"><span>${bossName}</span><em>${pips}</em>`
+      + `<div class="hp"><i style="width:${(left * 100).toFixed(1)}%"></i>${notches}</div></div>`;
     if (scores !== this.scoreSig) { this.scoreSig = scores; this.el.scores.innerHTML = scores; this.el.scores.className = 'scores boss'; }
 
     const key = `${m.phase}/${m.timer}`;
@@ -433,7 +428,7 @@ export class Hud {
         banner = `<small>${t('BOSS')} — ${bossName} · ${t('STAGE {n}', { n: 1 })}: ${stageName}</small><span class="count">${count || t('GO')}</span>`;
         break;
       case 'playing':
-        if (this.stageShow > 0 && !(b && bossDone(b) >= 0)) banner = `<small>${t('STAGE {n}', { n: stage + 1 })}</small>${stageName}`;
+        if (this.stageShow > 0 && b?.attack !== 'down') banner = `<small>${t('STAGE {n}', { n: stage + 1 })}</small>${stageName}`;
         break;
       case 'roundEnd':
         banner = `${t('THE TEAM FELL')}<small>${t('trying again in {s}', { s: Math.ceil(this.phaseLeft) })} · ${t('attempt {n}', { n: (fight.tries ?? 0) + 1 })}</small>`;

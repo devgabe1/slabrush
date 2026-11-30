@@ -31,8 +31,8 @@ import type { Player, SimEvent } from './types';
  * 'recover' after a slam, a dive or a bite, 'submerge' (a swimmer, under water) and 'emerge' (coming up:
  * bubbles mark where), 'idle' between moves, 'down' when beaten.
  */
-export type BossAttack = 'idle' | BossMove | 'swoop' | 'recover' | 'submerge' | 'emerge' | 'down';
-export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoop', 'recover', 'submerge', 'emerge', 'down'];
+export type BossAttack = 'idle' | BossMove | 'swoop' | 'recover' | 'submerge' | 'emerge' | 'glide' | 'down';
+export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoop', 'recover', 'submerge', 'emerge', 'glide', 'down'];
 
 /**
  * Something the boss set loose. Harmless while `t < warn` (only its mark shows),
@@ -64,8 +64,8 @@ export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'til
 //   tide     - the water rising to `size` m above the floor, holding, draining (see tideLevel)
 //   whirl    - a whirlpool round (x, z) dragging everyone in
 //   bubbles  - where a swimmer is about to come up (at `warn`)
-//   tail     - a tail rising out of the pool at (x, z), `size` its half width; it slams down at `warn`
-//   jet      - a jet of water from (x, z) towards `axis` (an angle from +z towards +x), `size` long, after player `target`
+//   tail     - its tail rising out of its pool at (x, z), `size` across where it lands; it slams down at `warn`
+//   jet      - a jet of water from its pool at (x, z) towards `axis` (an angle from +z towards +x), `size` long, after player `target`
 
 export interface Hazard {
   id: number;
@@ -89,8 +89,6 @@ export interface Hazard {
   tick?: number;
   /** Damage it does, where it is not the move's own (water spat by the TIDECALLER rides as a slab). */
   damage?: number;
-  /** A pack: which of them set it loose (Boss.slot; absent: the first). */
-  owner?: number;
 }
 
 export interface Boss {
@@ -126,82 +124,32 @@ export interface Boss {
   poolT?: number;
   /** The TIDECALLER's bite: how far its head lunges (m). */
   reach?: number;
-  /**
-   * A pack (BossDef.pack: the TIDECALLER's three serpents): the first of them holds the others here.
-   * Each is a whole boss of its own (body, hit points, moves, pool) but they share the first one's
-   * `hazards` (the very same array), and the fight is theirs together: see bossBodies, bossLife, bossDone.
-   */
-  pack?: Boss[];
-  /** Which of a pack this is (0: the first, which holds the others). */
-  slot?: number;
+  /** The TIDECALLER swimming through the flood to another pool (its 'glide'): from, to, how long it takes, and who it has run down. */
+  glide?: { fx: number; fz: number; tx: number; tz: number; to: number; arc: boolean; dur: number; hit: number[] };
+  /** Damage put into its swelling throat sac during this windup (see choke). */
+  crack?: number;
 }
 
 export function makeBoss(kind: BossId, pos: Vec3, yaw: number, players: number): Boss {
   const def = BOSSES[kind];
   const hp = bossHp(def, players);
-  const lead: Boss = {
+  return {
     kind, pos: vcopy(pos), yaw, hp, maxHp: hp, stage: 0, attack: 'idle', attackT: 0,
     cooldown: def.rest, target: -1, players, hazards: [], nextHazard: 1, last: [],
     angle: Math.atan2(pos.z, pos.x),
     ...(def.swim ? { pool: 0, poolT: 0 } : {}),
   };
-  const pk = def.pack;
-  if (!pk || !def.swim) return lead;
-  // A pack: each in its own pool, each with its share of the hit points; they come up and strike a little apart.
-  const each = Math.round(hp * pk.share), all = Array.from({ length: pk.count }, (_, i): Boss => {
-    const q = def.swim!.pools[pk.start[i] ?? i];
-    return {
-      ...lead, pos: v3(q.x, pos.y, q.z), yaw: Math.atan2(q.x, q.z), hp: each, maxHp: each, last: [],
-      hazards: lead.hazards, nextHazard: 1 + i * 1_000_000, // (ids apart: they share one list)
-      pool: pk.start[i] ?? i, poolT: -2.5 * i, cooldown: def.rest * (1 + 0.8 * i), slot: i,
-    };
-  });
-  all[0].pack = all.slice(1);
-  return all[0];
-}
-
-/** Which of a pack set a hazard loose (the boss itself, if it is not a pack). */
-function bodyOf(b: Boss, h: Hazard): Boss {
-  return (h.owner && b.pack?.[h.owner - 1]) || b;
-}
-
-/** Every body in the fight: the boss itself, or each of a pack. */
-export function bossBodies(b: Boss): Boss[] {
-  return b.pack ? [b, ...b.pack] : [b];
-}
-
-/** Hit points left and at the start, for the whole fight (a pack's added up). */
-export function bossLife(b: Boss): { hp: number; max: number } {
-  return bossBodies(b).reduce((s, x) => ({ hp: s.hp + Math.max(0, x.hp), max: s.max + x.maxHp }), { hp: 0, max: 0 });
-}
-
-/** Seconds since the fight was won (every body of it down), or -1 while any of it fights on. */
-export function bossDone(b: Boss): number {
-  const all = bossBodies(b);
-  return all.every((x) => x.hp <= 0 && x.attack === 'down') ? Math.min(...all.map((x) => x.attackT)) : -1;
-}
-
-/** The body of it nearest a point that can be hit now (up, above water), or null. */
-export function bossFocus(b: Boss, at: Pick<Vec3, 'x' | 'z'>): Boss | null {
-  let best: Boss | null = null, bd = Infinity;
-  for (const x of bossBodies(b)) {
-    if (x.hp <= 0 || x.hidden) continue;
-    const d = Math.hypot(x.pos.x - at.x, x.pos.z - at.z);
-    if (d < bd) { bd = d; best = x; }
-  }
-  return best;
 }
 
 /** The stage it is in at this many hit points. */
-export function bossStage(b: Pick<Boss, 'kind' | 'hp' | 'maxHp'> & { pack?: Boss[] }): number {
-  // A pack: one more stage for each of them that has fallen.
-  if (b.pack) return Math.min(2, bossBodies(b as Boss).filter((x) => x.hp <= 0).length);
+export function bossStage(b: Pick<Boss, 'kind' | 'hp' | 'maxHp'>): number {
   const left = b.hp / b.maxHp;
   return BOSSES[b.kind].stages.filter((s) => left <= s).length;
 }
 
 /** Is this part of its body there in this stage (armour falls off, vents open, its heart lies bare)? */
-export function partShown(part: BossPart, stage: number): boolean {
+export function partShown(part: BossPart, stage: number, attack?: BossAttack): boolean {
+  if (part.during && !(attack && (part.during as BossAttack[]).includes(attack))) return false; // (only while it winds up that)
   return stage >= (part.from ?? 0) && stage <= (part.until ?? Infinity);
 }
 
@@ -222,7 +170,7 @@ const tide = (kind: BossId) => BOSSES[kind].moves as TideMoves;
  */
 export function ringOf(kind: BossId): { start: number; speed: number; width: number; height: number; damage: number; push: number; opening: number } {
   if (kind === 'tidecaller') {
-    const tl = tide(kind).tail; // (its tail slamming down into a pool)
+    const tl = tide(kind).tail; // (its tail slamming down into its pool)
     return { start: tl.start, speed: tl.speed, width: tl.width, height: tl.height, damage: tl.damage, push: tl.push, opening: 0 };
   }
   if (kind === 'carillon') {
@@ -251,7 +199,21 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
   const [x, y, z] = part.at;
   if (b.kind === 'tidecaller') {
     // Rearing back before a bite; then the head down on the floor at the end of it, the neck stretched along.
-    const head = part.name === 'head' || part.name === 'jaw' || part.name === 'lure';
+    const head = part.name === 'head' || part.name === 'jaw' || part.name === 'lure' || part.name === 'sac';
+    if (b.attack === 'jet') {
+      // Rearing up and back, throat out, as the sac swells.
+      const k = Math.min(1, b.attackT / (windupOf(b.kind, 'jet') * 0.4));
+      if (head) return [x, y + 1.4 * k, z - 1.2 * k];
+      if (part.name === 'neck3') return [x, y + 0.7 * k, z - 0.6 * k];
+      return [x, y, z];
+    }
+    if (b.attack === 'tail') {
+      // Head down and forward, as its tail comes up behind it.
+      const k = Math.min(1, b.attackT / (windupOf(b.kind, 'tail') * 0.6));
+      if (head) return [x, y - 1.6 * k, z + 1.4 * k];
+      if (part.name === 'neck3') return [x, y - 0.8 * k, z + 0.7 * k];
+      return [x, y, z];
+    }
     if (b.attack === 'bite') {
       const k = Math.min(1, b.attackT / (windupOf(b.kind, 'bite') * 0.6));
       if (head) return [x, y + 1.2 * k, z - 1.6 * k];
@@ -329,7 +291,7 @@ export function fromBossFrame(b: Pick<Boss, 'pos' | 'yaw'>, x: number, y: number
 /** Each part of its body there now, as a box in its own frame (see toBossFrame). */
 export function bossParts(b: Boss): { min: Vec3; max: Vec3; weak: number; name: string }[] {
   if (b.hidden) return []; // under water: nothing to hit
-  return BOSSES[b.kind].parts.filter((p) => partShown(p, b.stage)).map((p) => {
+  return BOSSES[b.kind].parts.filter((p) => partShown(p, b.stage, b.attack)).map((p) => {
     const [x, y, z] = partAt(b, p);
     const [w, h, d] = p.size;
     return { min: v3(x - w / 2, y - h / 2, z - d / 2), max: v3(x + w / 2, y + h / 2, z + d / 2), weak: p.weak ?? 1, name: p.name };
@@ -339,7 +301,7 @@ export function bossParts(b: Boss): { min: Vec3; max: Vec3; weak: number; name: 
 /** Each part of its body there now, as a box in the world, boxed square on the world's axes (a little generous when it is turned). */
 export function bossBoxes(b: Boss): { min: Vec3; max: Vec3; weak: number; name: string }[] {
   if (b.hidden) return [];
-  return BOSSES[b.kind].parts.filter((p) => partShown(p, b.stage)).map((p) => {
+  return BOSSES[b.kind].parts.filter((p) => partShown(p, b.stage, b.attack)).map((p) => {
     const [rx, up, fw] = partAt(b, p);
     const c = fromBossFrame(b, rx, up, fw);
     // A turned block, boxed square on the world's axes: wide enough whichever way it faces.
@@ -452,8 +414,10 @@ export function bossWind(b: Boss, p: Pick<Player, 'pos'>): { x: number; z: numbe
       x += -Math.sin(h.axis!) * push;
       z += -Math.cos(h.axis!) * push;
     } else if (h.kind === 'whirl') {
+      // (its last stage's, there for good, pulls more gently: swim.pull)
       const wh = (BOSSES[b.kind].moves as TideMoves).whirl, dx = h.x - p.pos.x, dz = h.z - p.pos.z, d = Math.hypot(dx, dz);
-      if (d < wh.radius && d > 0.5) { x += (dx / d) * wh.pull; z += (dz / d) * wh.pull; }
+      const pull = h.life >= FOREVER ? BOSSES[b.kind].swim!.pull : wh.pull;
+      if (d < wh.radius && d > 0.5) { x += (dx / d) * pull; z += (dz / d) * pull; }
     } else if (h.kind === 'tornado') {
       const tor = BOSSES[b.kind].tornado!, dx = h.x - p.pos.x, dz = h.z - p.pos.z, d = Math.hypot(dx, dz);
       if (d > tor.eye) { x += (dx / d) * tor.pull; z += (dz / d) * tor.pull; }
@@ -474,10 +438,11 @@ export interface BossWorld {
 }
 
 const standing = (p: Player) => p.alive && p.downT <= 0;
+/** A hazard's life that never runs out (a last stage's tornado or whirlpool). */
+const FOREVER = 1e6;
 
 /** One tick of the boss (host only): move, turn, make or carry on with a move, and step what it has set loose. */
 export function bossStep(b: Boss, w: BossWorld): void {
-  if (b.pack) { packStep(b, w); return; }
   if (b.attack === 'down') {
     b.attackT += DT;
     b.hazards.length = 0;
@@ -489,31 +454,14 @@ export function bossStep(b: Boss, w: BossWorld): void {
   // Its last stage's tornado blows for as long as the stage lasts.
   if (def.tornado && b.stage >= def.tornado.from && !b.hazards.some((h) => h.kind === 'tornado')) {
     const [px, , pz] = def.flight!.perch;
-    add(b, { kind: 'tornado', x: px, y: def.arena.floor, z: pz, warn: 1.5, life: 1e6, size: def.tornado.eye });
+    add(b, { kind: 'tornado', x: px, y: def.arena.floor, z: pz, warn: 1.5, life: FOREVER, size: def.tornado.eye });
+  }
+  // A swimmer's last stage: once it has the middle pool, a whirlpool round it for good.
+  const sw = def.swim;
+  if (sw && b.stage >= sw.finale && b.pool === 0 && b.attack !== 'glide' && !b.hazards.some((h) => h.kind === 'whirl' && h.life >= FOREVER)) {
+    add(b, { kind: 'whirl', x: sw.pools[0].x, y: def.arena.floor, z: sw.pools[0].z, warn: 1.5, life: FOREVER, size: tide(b.kind).whirl.radius, tick: 0 });
   }
   stepHazards(b, w);
-  think(b, w, []);
-}
-
-/**
- * A pack's tick: what they have set loose steps once, then each one still in the fight thinks for
- * itself (knowing where the others are). Every one of them down: it is over.
- */
-function packStep(b: Boss, w: BossWorld): void {
-  const all = bossBodies(b);
-  for (const x of all) if (x.hp <= 0) x.attackT += DT; // (sinking)
-  if (all.every((x) => x.hp <= 0)) { b.hazards.length = 0; return; }
-  stepHazards(b, w);
-  for (const x of all) if (x.hp > 0) think(x, w, all.filter((y) => y !== x && y.hp > 0));
-}
-
-/** Not making a move, or between them (resting, under water, beaten). */
-const free = (b: Boss) => b.attack === 'idle' || b.attack === 'recover' || b.attack === 'submerge' || b.attack === 'emerge' || b.attack === 'down';
-
-/** A body's own tick: turn, swim, and make or carry on with a move. `sibs`: the rest of its pack still fighting. */
-function think(b: Boss, w: BossWorld, sibs: Boss[]): void {
-  const def = BOSSES[b.kind];
-  const rate = bossRate(b.players) * (def.stageRate[b.stage] ?? 1);
   // Turn to face the nearest player still standing.
   let best = Infinity, target: Player | null = null;
   for (const p of w.players) {
@@ -522,7 +470,10 @@ function think(b: Boss, w: BossWorld, sibs: Boss[]): void {
     if (d < best) { best = d; target = p; }
   }
   b.target = target ? target.id : -1;
-  if (target && b.attack !== 'swoop' && b.attack !== 'recover' && !(b.attack === 'slam' && def.arena.pit) && !b.hidden) {
+  // Spraying its jet: its head follows the jet (the jet does the following).
+  const jet = b.hazards.find((h) => h.kind === 'jet');
+  if (jet) b.yaw = jet.axis! + Math.PI;
+  else if (target && b.attack !== 'swoop' && b.attack !== 'recover' && b.attack !== 'glide' && !(b.attack === 'slam' && def.arena.pit) && !b.hidden) {
     const want = Math.atan2(-(target.pos.x - b.pos.x), -(target.pos.z - b.pos.z));
     let diff = want - b.yaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -531,7 +482,7 @@ function think(b: Boss, w: BossWorld, sibs: Boss[]): void {
     b.yaw += Math.max(-step, Math.min(step, diff));
   }
   if (def.flight) fly(b, rate);
-  if (def.swim && swim(b, w, sibs)) return;
+  if (def.swim && swim(b, w)) return;
   // The FOUNDRY's pit is square: winding up a slam, it squares up to the nearest side of it, so its
   // fists come down on the floor beyond the rail (facing a corner, they would land over the lava).
   if (b.attack === 'slam' && def.arena.pit) {
@@ -551,26 +502,17 @@ function think(b: Boss, w: BossWorld, sibs: Boss[]): void {
     if (b.attackT >= windupOf(b.kind, b.attack)) letGo(b, b.attack as BossMove, w); // (the swimmer's own states are handled in swim)
     return;
   }
-  if (target && (b.cooldown -= DT) <= 0) {
-    // A pack: only so many of them winding up at once (the rest wait their turn).
-    if (def.pack && sibs.filter((x) => !free(x)).length >= def.pack.together) { b.cooldown = 0.25; return; }
+  // (Not while its jet is still going: its head is busy with that.)
+  if (target && !jet && (b.cooldown -= DT) <= 0) {
     const move = pickMove(b, w.rng);
-    start(b, move, w, target);
-    // A bite now and then brings another of the pack biting at the same player, from its own pool.
-    const mate = move === 'bite' && def.pack && w.rng.next() < (def.pack.pincer[b.stage] ?? 0)
-      ? sibs.find((x) => x.attack === 'idle' && !x.hidden && !(x.last.length === 2 && x.last.every((m) => m === 'bite'))) : undefined;
-    if (mate) start(mate, 'bite', w, target);
+    b.attack = move;
+    b.attackT = 0;
+    b.crack = 0;
+    b.last = [...b.last.slice(-1), move];
+    w.events.push({ t: 'boss', kind: 'windup', move, pos: bossCentre(b) });
+    if (move === 'dive') markDive(b, w);
+    if (move === 'bite') markBite(b, w, target);
   }
-}
-
-/** It begins a move: the warning pose, and the marks some moves put down at once. */
-function start(b: Boss, move: BossMove, w: BossWorld, target: Player): void {
-  b.attack = move;
-  b.attackT = 0;
-  b.last = [...b.last.slice(-1), move];
-  w.events.push({ t: 'boss', kind: 'windup', move, pos: bossCentre(b) });
-  if (move === 'dive') markDive(b, w);
-  if (move === 'bite') markBite(b, w, target);
 }
 
 /**
@@ -578,15 +520,16 @@ function start(b: Boss, move: BossMove, w: BossWorld, target: Player): void {
  * out of reach), then up in another pool after the bubbles have marked it (`emerge`). True while it
  * is under water (nothing else happens then).
  */
-function swim(b: Boss, w: BossWorld, sibs: Boss[]): boolean {
+function swim(b: Boss, w: BossWorld): boolean {
   const sw = BOSSES[b.kind].swim!;
+  if (b.attack === 'glide') { glide(b, w); return true; }
   if (b.attack === 'submerge') {
     b.hidden = true;
     if ((b.attackT += DT) >= sw.under) {
       // Which pool next: another one, nearest someone (it comes up among them).
       const up = w.players.filter(standing);
       const options = sw.pools.map((q, i) => ({ i, d: Math.min(...up.map((p) => Math.hypot(p.pos.x - q.x, p.pos.z - q.z)), 99) + w.rng.range(0, 8) }))
-        .filter((o) => o.i !== b.pool && !sibs.some((x) => x.pool === o.i)); // (never one another of the pack is in or headed for)
+        .filter((o) => o.i !== b.pool);
       const next = options.sort((a2, c) => a2.d - c.d)[0].i;
       b.pool = next;
       const q = sw.pools[next];
@@ -615,14 +558,102 @@ function swim(b: Boss, w: BossWorld, sibs: Boss[]): boolean {
     }
     return true;
   }
-  // Up long enough, and between moves: down it goes.
-  if (b.attack === 'idle' && (b.poolT = (b.poolT ?? 0) + DT) >= sw.stay) {
+  // Its last stage: to the middle pool (in plain sight), and there it stays.
+  if (b.stage >= sw.finale) {
+    if (b.pool !== 0 && b.attack === 'idle') { startGlide(b, w, 0); return true; }
+    return false;
+  }
+  // Up long enough, and between moves: on to another pool. Once the temple is flooded, through the
+  // flood in plain sight; before that, down under the water and up somewhere else.
+  if (b.attack === 'idle' && (b.poolT = (b.poolT ?? 0) + DT) >= sw.stay && b.stage >= sw.glideFrom) {
+    startGlide(b, w, nextPool(b, w));
+    return true;
+  }
+  if (b.attack === 'idle' && (b.poolT ?? 0) >= sw.stay) {
     b.attack = 'submerge';
     b.attackT = 0;
     w.events.push({ t: 'boss', kind: 'submerge', pos: bossCentre(b) });
     return true;
   }
   return false;
+}
+
+/**
+ * Where a swimmer goes next through the flood: from the middle, the side pool nearest someone;
+ * from a side pool, one of the two either side of it (the nearer someone), round the temple.
+ */
+function nextPool(b: Boss, w: BossWorld): number {
+  const pools = BOSSES[b.kind].swim!.pools, at = pools[b.pool ?? 0];
+  const up = w.players.filter(standing);
+  const near = (i: number) => Math.min(99, ...up.map((p) => Math.hypot(p.pos.x - pools[i].x, p.pos.z - pools[i].z))) + w.rng.range(0, 6);
+  const sides = pools.map((_, i) => i).filter((i) => i !== 0 && i !== b.pool);
+  const options = b.pool === 0 ? sides : sides.filter((i) => Math.hypot(pools[i].x - at.x, pools[i].z - at.z) < Math.hypot(at.x, at.z) * 1.6);
+  return options.sort((i, j) => near(i) - near(j))[0] ?? 0;
+}
+
+/** Off through the flood to pool `to`: round the temple between two side pools, straight to or from the middle. */
+function startGlide(b: Boss, w: BossWorld, to: number): void {
+  const sw = BOSSES[b.kind].swim!, q = sw.pools[to];
+  const arc = (b.pool ?? 0) !== 0 && to !== 0;
+  const r = Math.hypot(b.pos.x, b.pos.z);
+  const len = arc ? r * Math.abs(angleTo(Math.atan2(b.pos.z, b.pos.x), Math.atan2(q.z, q.x))) : Math.hypot(q.x - b.pos.x, q.z - b.pos.z);
+  b.glide = { fx: b.pos.x, fz: b.pos.z, tx: q.x, tz: q.z, to, arc, dur: Math.max(0.5, len / sw.glide), hit: [] };
+  b.attack = 'glide';
+  b.attackT = 0;
+  w.events.push({ t: 'boss', kind: 'submerge', pos: bossCentre(b) });
+}
+
+/** The shortest turn from angle `a` to angle `c`. */
+const angleTo = (a: number, c: number) => Math.atan2(Math.sin(c - a), Math.cos(c - a));
+
+/** Where a gliding swimmer is, `k` (0..1) of the way along. */
+export function glideAt(g: NonNullable<Boss['glide']>, k: number): { x: number; z: number } {
+  if (!g.arc) return { x: g.fx + (g.tx - g.fx) * k, z: g.fz + (g.tz - g.fz) * k };
+  const r = Math.hypot(g.fx, g.fz), a0 = Math.atan2(g.fz, g.fx), a = a0 + angleTo(a0, Math.atan2(g.tz, g.tx)) * k;
+  return { x: Math.cos(a) * r, z: Math.sin(a) * r };
+}
+
+/** Swimming through the flood, head low, running down whoever is in the way. */
+function glide(b: Boss, w: BossWorld): void {
+  const sw = BOSSES[b.kind].swim!, g = b.glide!;
+  b.attackT += DT;
+  const k = Math.min(1, b.attackT / g.dur), at = glideAt(g, k), ahead = glideAt(g, Math.min(1, k + 0.05));
+  if (Math.hypot(ahead.x - at.x, ahead.z - at.z) > 1e-3) b.yaw = Math.atan2(-(ahead.x - at.x), -(ahead.z - at.z));
+  b.pos.x = at.x; b.pos.z = at.z;
+  for (const p of w.players) {
+    if (!standing(p) || g.hit.includes(p.id) || p.pos.y > BOSSES[b.kind].arena.floor + 2.5) continue;
+    const dx = p.pos.x - at.x, dz = p.pos.z - at.z, d = Math.hypot(dx, dz) || 1;
+    if (d > 2.8) continue;
+    g.hit.push(p.id);
+    w.hurt(p, sw.ram, v3(p.pos.x, p.pos.y + 0.8, p.pos.z), v3((dx / d) * 9, 7, (dz / d) * 9));
+  }
+  if (k < 1) return;
+  // There: up in the pool, and on with the fight.
+  b.pool = g.to;
+  b.poolT = 0;
+  b.glide = undefined;
+  b.attack = 'idle';
+  b.attackT = 0;
+  b.cooldown = 0.8;
+  w.events.push({ t: 'boss', kind: 'emerge', pos: v3(b.pos.x, b.pos.y, b.pos.z) });
+}
+
+/**
+ * Its throat sac, swelling while it winds up its jet, has taken `dmg`. Enough of it (jet.crack) and
+ * the jet never comes: it chokes, and its head crashes down on the floor in front of it for `stun`
+ * seconds (as after a bite: hit it there). True if that blow choked it.
+ */
+export function choke(b: Boss, dmg: number, w: Pick<BossWorld, 'events'>): boolean {
+  const jt = (BOSSES[b.kind].moves as TideMoves).jet;
+  if (!jt || b.attack !== 'jet') return false;
+  b.crack = (b.crack ?? 0) + dmg;
+  if (b.crack < jt.crack) return false;
+  b.reach = 8;
+  b.attack = 'recover';
+  b.attackT = (BOSSES[b.kind].moves as TideMoves).bite.recover - jt.stun; // ('recover' ends at the bite's recover: `stun` seconds from now)
+  const head = fromBossFrame(b, 0, 0, b.reach);
+  w.events.push({ t: 'boss', kind: 'stun', pos: v3(head.x, BOSSES[b.kind].arena.floor, head.z) });
+  return true;
 }
 
 /** A bite's warning: it turns on its target and a lane is marked from its pool to them (as far as it reaches). */
@@ -662,31 +693,22 @@ function rest(b: Boss, w: BossWorld, rate: number): void {
   b.attackT = 0;
   // Now and then (more often in its later stages) it goes straight on into another move: a combo.
   const combo = def.combo?.[b.stage] ?? 0;
-  b.cooldown = combo > 0 && w.rng.next() < combo ? def.comboGap ?? 0.5 : def.rest * (def.pack?.rest ?? 1) * w.rng.range(0.8, 1.2) / rate;
+  b.cooldown = combo > 0 && w.rng.next() < combo ? def.comboGap ?? 0.5 : def.rest * w.rng.range(0.8, 1.2) / rate;
 }
 
 /** Its next move: one of this stage's, by weight, never the same three times in a row. */
 function pickMove(b: Boss, rng: Rng): BossMove {
   const table = BOSSES[b.kind].stageMoves[b.stage] ?? BOSSES[b.kind].stageMoves[0];
   const twice = b.last.length === 2 && b.last[0] === b.last[1] ? b.last[0] : undefined;
-  // (One tide or whirlpool at a time: with a pack, another may have one going.)
-  const going = (k: HazardKind) => b.hazards.some((h) => h.kind === k);
-  const options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice
-    && !(m === 'tide' && going('tide')) && !(m === 'whirl' && going('whirl')));
+  const options = (Object.entries(table) as [BossMove, number][]).filter(([m, wgt]) => wgt > 0 && m !== twice);
   const total = options.reduce((s, [, wgt]) => s + wgt, 0);
   let r = rng.next() * total;
   for (const [m, wgt] of options) if ((r -= wgt) < 0) return m;
   return options[options.length - 1][0];
 }
 
-/**
- * How many of something, with more for every two players after the first. A pack's each make fewer
- * (BossDef.pack.marks of it): there are several of them at it.
- */
-const scaled = (b: Boss, count: number, more: number) => {
-  const n = count + more * Math.floor(Math.max(0, b.players - 1) / 2), pk = BOSSES[b.kind].pack;
-  return pk ? Math.max(1, Math.round(n * pk.marks)) : n;
-};
+/** How many of something, with more for every two players after the first. */
+const scaled = (b: Boss, count: number, more: number) => count + more * Math.floor(Math.max(0, b.players - 1) / 2);
 
 /** Players to aim at, one after another round the team (starting with a random one). */
 function aims(w: BossWorld, n: number): Player[] {
@@ -744,7 +766,7 @@ function onPlatform(b: Boss, p: Player, i: number): boolean {
 }
 
 function add(b: Boss, h: Omit<Hazard, 'id' | 't'>): void {
-  b.hazards.push({ ...h, id: b.nextHazard++, t: 0, ...(b.slot ? { owner: b.slot } : {}) });
+  b.hazards.push({ ...h, id: b.nextHazard++, t: 0 });
 }
 
 /**
@@ -954,7 +976,7 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
     }
     case 'bite': {
       // Down the lane: whoever is in it is struck; the head comes to rest at the end (hit it now).
-      const bt = tide(b.kind).bite, lane = b.hazards.find((h) => h.kind === 'lane' && (h.owner ?? 0) === (b.slot ?? 0));
+      const bt = tide(b.kind).bite, lane = b.hazards.find((h) => h.kind === 'lane');
       const ax = b.pos.x, az = b.pos.z, bx = lane?.x ?? ax, bz = lane?.z ?? az;
       const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1, len = Math.sqrt(len2);
       for (const p of w.players) {
@@ -988,7 +1010,7 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
     case 'tide': {
       // One tide at a time: a new one replaces any still going.
       const td = tide(b.kind).tide;
-      for (let i = b.hazards.length - 1; i >= 0; i--) if (b.hazards[i].kind === 'tide') b.hazards.splice(i, 1); // (in place: a pack shares the list)
+      b.hazards = b.hazards.filter((h) => h.kind !== 'tide');
       add(b, { kind: 'tide', x: 0, y: floor, z: 0, warn: td.warn, life: td.rise + td.hold + td.fall, size: floor + (td.levels[b.stage] ?? td.levels[0]), tick: 0 });
       break;
     }
@@ -998,21 +1020,18 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
       break;
     }
     case 'tail': {
-      // Its tail rises out of an empty pool, the one nearest someone (none of the pack is in it, and no tail yet).
-      const tl = tide(b.kind).tail, pools = def.swim!.pools, p = aims(w, 1)[0];
-      const open = pools.map((q, i) => ({ q, i }))
-        .filter((o) => !bossBodies(b).some((x) => x.pool === o.i) && !b.hazards.some((h) => h.kind === 'tail' && h.x === o.q.x && h.z === o.q.z));
-      if (!open.length) break;
-      const at = p ? open.sort((a2, c) => Math.hypot(a2.q.x - p.pos.x, a2.q.z - p.pos.z) - Math.hypot(c.q.x - p.pos.x, c.q.z - p.pos.z))[0].q : open[0].q;
-      add(b, { kind: 'tail', x: at.x, y: floor, z: at.z, warn: tl.warn, life: 0.6, size: at.half, hit: [] });
-      add(b, { kind: 'ring', x: at.x, y: floor, z: at.z, warn: tl.warn, life: 6, size: tl.start, hit: [] });
+      // Its tail rises out of its own pool, right behind it, and comes down: a ring of water rolls out from the pool.
+      const tl = tide(b.kind).tail, back = fromBossFrame(b, 0, 0, -2.2);
+      add(b, { kind: 'tail', x: back.x, y: floor, z: back.z, warn: tl.warn, life: 0.6, size: 2.4, hit: [] });
+      add(b, { kind: 'ring', x: b.pos.x, y: floor, z: b.pos.z, warn: tl.warn, life: 6, size: tl.start, hit: [] });
       break;
     }
     case 'jet': {
-      // A jet of water along the floor at its target, from its pool.
-      const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === b.target) ?? aims(w, 1)[0];
-      const axis = p ? Math.atan2(p.pos.x - b.pos.x, p.pos.z - b.pos.z) : Math.atan2(-Math.sin(b.yaw), -Math.cos(b.yaw));
+      // From its mouth, along the floor, at whoever it was facing.
+      const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === b.target && standing(q));
+      const axis = p ? Math.atan2(p.pos.x - b.pos.x, p.pos.z - b.pos.z) : b.yaw + Math.PI;
       add(b, { kind: 'jet', x: b.pos.x, y: floor, z: b.pos.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live, size: jt.reach, tick: 0 });
+      b.yaw = axis + Math.PI; // (its head along the jet from the first moment)
       break;
     }
   }
@@ -1143,48 +1162,10 @@ function stepHazards(b: Boss, w: BossWorld): void {
         if (done && h.t >= h.warn + h.life) w.events.push({ t: 'boss', kind: 'fizzle', pos: v3(h.x, h.y, h.z) });
         break;
       }
-      case 'lane': {
+      case 'lane':
         // Only a mark: the boss itself does the hurting as it swoops (see swoop). Gone once it has landed.
-        // (A pack's: whichever of them is biting down it.)
-        const o = bodyOf(b, h);
-        if (o.attack !== 'dive' && o.attack !== 'swoop' && o.attack !== 'bite') done = true;
+        if (b.attack !== 'dive' && b.attack !== 'swoop' && b.attack !== 'bite') done = true;
         break;
-      }
-      case 'tail': {
-        if (!live) break;
-        // Down it slams: whoever is in the pool is hurt and thrown out (once); the ring of water is its own hazard.
-        const tl = tide(b.kind).tail;
-        if (!h.hit!.length) w.events.push({ t: 'boss', kind: 'impact', pos: v3(h.x, floor, h.z), radius: h.size + 1 });
-        for (const p of w.players) {
-          if (!standing(p) || h.hit!.includes(p.id) || p.pos.y > floor + 3) continue;
-          if (Math.abs(p.pos.x - h.x) > h.size + 0.8 || Math.abs(p.pos.z - h.z) > h.size + 0.8) continue;
-          h.hit!.push(p.id);
-          const dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
-          w.hurt(p, tl.splash, v3(p.pos.x, p.pos.y + 0.5, p.pos.z), v3((dx / d) * 9, 9, (dz / d) * 9));
-        }
-        h.hit!.push(-1);
-        break;
-      }
-      case 'jet': {
-        // It follows its target: fast while it warns, slowly once it blasts (outrun it sideways).
-        const jt = tide(b.kind).jet, o = bodyOf(b, h), p = w.players.find((q) => q.id === h.target);
-        if (o.hp <= 0 || o.hidden) { done = true; break; } // (its serpent fell, or dived)
-        if (p && standing(p)) {
-          const want = Math.atan2(p.pos.x - h.x, p.pos.z - h.z), turn = (live ? jt.turn : jt.aim) * DT;
-          const diff = Math.atan2(Math.sin(want - h.axis!), Math.cos(want - h.axis!));
-          h.axis! += Math.max(-turn, Math.min(turn, diff));
-        }
-        if (!live || (h.tick! -= DT) > 0) break;
-        h.tick = jt.tick;
-        const sx = Math.sin(h.axis!), sz = Math.cos(h.axis!);
-        for (const q of w.players) {
-          if (!standing(q) || q.pos.y > floor + 2.2) continue;
-          const dx = q.pos.x - h.x, dz = q.pos.z - h.z, along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
-          if (along < 1.5 || along > h.size || across > jt.width / 2 + 0.35) continue;
-          w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3(sx * 4, 1, sz * 4));
-        }
-        break;
-      }
       case 'feather': {
         h.x += h.vx! * DT; h.y += h.vy! * DT; h.z += h.vz! * DT;
         for (const p of w.players) {
@@ -1282,6 +1263,40 @@ function stepHazards(b: Boss, w: BossWorld): void {
       case 'bubbles':
         if (live) done = true; // (the swimmer comes up: see swim)
         break;
+      case 'tail': {
+        if (!live) break;
+        // Down it slams: whoever is where it lands is hurt and thrown (once); the ring of water is its own hazard.
+        const tl = tide(b.kind).tail;
+        if (!h.hit!.length) w.events.push({ t: 'boss', kind: 'impact', pos: v3(h.x, floor, h.z), radius: h.size + 1 });
+        for (const p of w.players) {
+          if (!standing(p) || h.hit!.includes(p.id) || p.pos.y > floor + 3) continue;
+          const dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+          if (d > h.size + 0.4) continue;
+          h.hit!.push(p.id);
+          w.hurt(p, tl.splash, v3(p.pos.x, p.pos.y + 0.5, p.pos.z), v3((dx / d) * 9, 9, (dz / d) * 9));
+        }
+        h.hit!.push(-1);
+        break;
+      }
+      case 'jet': {
+        // It follows its target: fast while it aims, slowly once it blasts (outrun it sideways).
+        const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === h.target);
+        if (b.hidden || b.attack === 'glide' || b.attack === 'recover' || b.attack === 'down') { done = true; break; } // (it dived, swam off, or was knocked down)
+        if (p && standing(p)) {
+          const want = Math.atan2(p.pos.x - h.x, p.pos.z - h.z), turn = (live ? jt.turn : jt.aim) * DT;
+          h.axis! += Math.max(-turn, Math.min(turn, angleTo(h.axis!, want)));
+        }
+        if (!live || (h.tick! -= DT) > 0) break;
+        h.tick = jt.tick;
+        const sx = Math.sin(h.axis!), sz = Math.cos(h.axis!);
+        for (const q of w.players) {
+          if (!standing(q) || q.pos.y > floor + 2.2) continue;
+          const dx = q.pos.x - h.x, dz = q.pos.z - h.z, along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
+          if (along < 1.5 || along > h.size || across > jt.width / 2 + 0.35) continue;
+          w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3(sx * 4, 1, sz * 4));
+        }
+        break;
+      }
       case 'gust':
       case 'tornado':
         // Wind: see bossWind (it moves players through pmove).

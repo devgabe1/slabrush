@@ -28,6 +28,8 @@ export interface BossPart {
   glow?: boolean;
   from?: number;
   until?: number;
+  /** Only there while it winds up one of these moves (the TIDECALLER's throat sac, swelling before its jet). */
+  during?: BossMove[];
 }
 
 /**
@@ -131,17 +133,20 @@ export interface TideMoves {
   /** A whirlpool round its pool drags everyone in (`pull` m/s2 within `radius` m); close to the pool it churns you. */
   whirl: { windup: number; warn: number; live: number; pull: number; radius: number; churn: number; damage: number; tick: number };
   /**
-   * Its tail rises out of an empty pool (near someone) for `warn` seconds, then slams down: whoever is in
-   * that pool is hurt and thrown (`splash`), and a ring of water rolls out from it over the floor from
-   * `start` m (`speed` m/s, `height` m high: jump it).
+   * It ducks its head and its tail rises out of its own pool behind it (`warn` s), then slams down:
+   * whoever is right there is thrown (`splash`), and a ring of water rolls out from its pool over the
+   * floor from `start` m (`speed` m/s, `height` m high: jump it).
    */
   tail: { windup: number; warn: number; splash: number; start: number; speed: number; width: number; height: number; damage: number; push: number };
   /**
-   * A jet of water from its mouth along the floor, `reach` m long and `width` m wide. It follows its
-   * target: quickly (`aim` rad/s) while it warns, then at only `turn` rad/s while it blasts for `live`
-   * seconds: keep running across it and it cannot keep up. Hurts every `tick` seconds.
+   * It rears back and its throat sac swells, glowing (the whole `windup`), then sprays a jet of water
+   * from its mouth along the floor, `reach` m long and `width` m wide, its head following the jet. The
+   * jet follows its target: quickly (`aim` rad/s) for `warn` s, then at only `turn` rad/s while it
+   * blasts for `live` s (keep running across it). Hurts every `tick` s. Put `crack` damage into the
+   * swelling sac first and the jet never comes: it chokes, and its head crashes to the floor for
+   * `stun` s (hit it there).
    */
-  jet: { windup: number; warn: number; live: number; reach: number; width: number; aim: number; turn: number; damage: number; tick: number };
+  jet: { windup: number; warn: number; live: number; reach: number; width: number; aim: number; turn: number; damage: number; tick: number; crack: number; stun: number };
 }
 
 export interface BossMoves extends Partial<FoundryMoves>, Partial<StormMoves>, Partial<CarillonMoves>, Partial<TideMoves> {}
@@ -189,17 +194,14 @@ export interface BossDef {
    * A swimmer (the TIDECALLER): it surfaces in one of `pools` (centre and half width), stays up for
    * `stay` seconds, dives, and is under for `under` seconds (unseen, unhittable) before it comes up in
    * another, bubbles marking where for `emerge` seconds first (whoever is in that pool then is thrown out).
+   * Its arena changes for good as it goes: from stage `glideFrom` the floor is flooded (`flood`: how
+   * deep, by stage, in m; only drawn, it hurts nobody) and it no longer hides between pools: it swims
+   * through the flood to the next one in plain sight, at `glide` m/s, hittable, and whoever is in its
+   * way is run down (`ram` damage, thrown). From stage `finale` it swims to the middle pool and stays
+   * there, and a whirlpool round it drags everyone in for good (`pull` m/s2; the whirl move's reach and churn).
    */
-  swim?: { pools: { x: number; z: number; half: number }[]; stay: number; under: number; emerge: number; damage: number };
-  /**
-   * A pack (the TIDECALLER): `count` of them in the fight at once, each with `share` of the boss's hit
-   * points (bossHp) and its own pool. Each one that falls brings on the next stage for the rest (its
-   * `stages` are not used). No more than `together` of them are winding up a move at once, each rests
-   * `rest` times as long as one alone would, and a bite now and then brings a second one biting at the
-   * same player from its own pool (`pincer`: the chance, by stage). A move that puts down several marks
-   * (spit, geysers) puts down `marks` times as many as one alone would. `start`: the pools they begin in.
-   */
-  pack?: { count: number; share: number; together: number; rest: number; marks: number; pincer: number[]; start: number[] };
+  swim?: { pools: { x: number; z: number; half: number }[]; stay: number; under: number; emerge: number; damage: number;
+    flood: number[]; glideFrom: number; glide: number; ram: number; finale: number; pull: number };
   /** High ground (points on top of it) where a bot can wait out a rising tide. */
   refuges?: [number, number, number][];
   parts: BossPart[];
@@ -351,24 +353,26 @@ export const BOSSES: Record<BossId, BossDef> = {
   },
 
   /**
-   * TIDECALLER: three sea serpents in a flooded temple (SUNKEN ATRIUM). Each surfaces in one of five
-   * pools, fights a while, dives, and comes up somewhere else; they hunt together. Each one that falls
-   * brings on the next stage for the others.
-   *   LOW TIDE  - three of them: bites down marked lanes (two at once, from two pools), spit, geysers,
-   *               tails slamming out of empty pools (rings of water to jump), jets of water to outrun
-   *   HIGH TIDE - two left: the tide floods the floor (up onto the terraces), and all of it faster
-   *   MAELSTROM - the last one: a higher tide (up to the altars) and whirlpools; the lure on its brow can be hit
+   * TIDECALLER: a sea serpent in a flooded temple (SUNKEN ATRIUM). Everything it does, it does with its
+   * body: you see it coming. It changes the temple as it goes.
+   *   LOW TIDE  - it surfaces in one pool after another: bites down a marked lane, spits water, slams
+   *               its tail down behind it (a ring of water to jump), sprays a jet from its mouth (outrun
+   *               it sideways; shoot the throat sac swelling before it and it chokes, head on the floor)
+   *   HIGH TIDE - the temple floods for good; it swims through the flood from pool to pool in plain sight,
+   *               running down whoever is in its way; the tide comes in (up onto the terraces)
+   *   MAELSTROM - it takes the middle pool and a whirlpool round it drags everyone in for good; a higher
+   *               tide (up to the altars); the lure on its brow can be hit
    */
   tidecaller: {
     id: 'tidecaller', name: 'TIDECALLER',
-    hp: 2900,
+    hp: 3400,
     stages: [0.66, 0.33],
     stageNames: ['LOW TIDE', 'HIGH TIDE', 'MAELSTROM'],
     stageRate: [1, 1.15, 1.35],
     stageMoves: [
-      { bite: 3, spit: 2, geyser: 2, tail: 2, jet: 2 },
-      { bite: 2, spit: 1, geyser: 2, tide: 2, tail: 2, jet: 2 },
-      { bite: 2, geyser: 1, tide: 2, whirl: 2, tail: 2, jet: 2, spit: 1 },
+      { bite: 3, spit: 2, tail: 2, jet: 2 },
+      { bite: 2, spit: 2, tail: 2, jet: 2, tide: 2 },
+      { bite: 2, spit: 1, tail: 2, jet: 3, tide: 1 },
     ],
     rest: 2.1,
     combo: [0.1, 0.3, 0.45],
@@ -379,10 +383,8 @@ export const BOSSES: Record<BossId, BossDef> = {
     swim: {
       pools: [{ x: 0, z: 0, half: 3 }, { x: 0, z: -14, half: 2.5 }, { x: 0, z: 14, half: 2.5 }, { x: -14, z: 0, half: 2.5 }, { x: 14, z: 0, half: 2.5 }],
       stay: 7, under: 2.2, emerge: 1.3, damage: 30,
+      flood: [0, 0.3, 0.3], glideFrom: 1, glide: 6.5, ram: 25, finale: 2, pull: 3,
     },
-    // (three serpents, each with 45% of the hit points one alone had: more to beat, and never all of them at once;
-    // they start in the middle pool and the west and east ones, coming up a little apart)
-    pack: { count: 3, share: 0.45, together: 2, rest: 2.1, marks: 0.6, pincer: [0.35, 0.6, 0], start: [0, 3, 4] },
     // The corner terraces (1.6 m up) and the altars on them (3.2 m): see the SUNKEN ATRIUM in maps/bossArenas.ts.
     refuges: [[-19, 1.6, -14], [19, 1.6, -14], [-19, 1.6, 14], [19, 1.6, 14], [-19, 3.2, -19], [19, 3.2, -19], [-19, 3.2, 19], [19, 3.2, 19]],
     parts: [
@@ -392,6 +394,8 @@ export const BOSSES: Record<BossId, BossDef> = {
       { name: 'head', at: [0, 6.3, 3.9], size: [2.4, 1.9, 3.2], weak: 2, color: 0x2a7a74 },
       { name: 'jaw', at: [0, 5.3, 4.3], size: [1.9, 0.7, 2.6], color: 0x1a4c4a },
       { name: 'lure', at: [0, 7.9, 3.2], size: [0.8, 0.8, 0.8], weak: 2.5, color: 0x9affd8, glow: true, from: 2 },
+      // (its throat, swelling under the jaw while it winds up its jet: shoot it there)
+      { name: 'sac', at: [0, 4.3, 3.6], size: [1.5, 1.3, 1.3], weak: 3, color: 0xffd860, glow: true, during: ['jet'] },
     ],
     moves: {
       bite: { windup: 1.1, reach: 15, width: 2.8, damage: 40, push: 11, recover: 1.7 },
@@ -399,8 +403,8 @@ export const BOSSES: Record<BossId, BossDef> = {
       geyser: { windup: 0.6, warn: 1, radius: 1.9, launch: 17, damage: 18, count: 4, more: 1 },
       tide: { windup: 1, warn: 2, rise: 1.6, hold: 4.5, fall: 2, levels: [0.9, 1.1, 2.3], damage: 9, tick: 0.5 },
       whirl: { windup: 0.9, warn: 1.2, live: 6, pull: 7, radius: 15, churn: 3.5, damage: 12, tick: 0.5 },
-      tail: { windup: 0.6, warn: 1.4, splash: 30, start: 3, speed: 8, width: 1.1, height: 0.5, damage: 22, push: 7 },
-      jet: { windup: 0.8, warn: 1.1, live: 3.2, reach: 20, width: 2, aim: 2.5, turn: 0.4, damage: 8, tick: 0.3 },
+      tail: { windup: 0.9, warn: 1.1, splash: 30, start: 3, speed: 8, width: 1.1, height: 0.5, damage: 22, push: 7 },
+      jet: { windup: 1.9, warn: 0.5, live: 3.2, reach: 20, width: 2, aim: 2.5, turn: 0.45, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
     },
   },
 };

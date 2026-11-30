@@ -65,6 +65,9 @@ export class BossView {
   /** THE CARILLON's and the TIDECALLER's own crafted models (carillonModel.ts, tidecallerModel.ts). */
   private custom: CustomBossModel | null = null;
   private seed = 1;
+  /** A swimmer's temple flooding for good, stage by stage (swim.flood): the water's surface, and how high it has risen so far. */
+  private flood: THREE.Mesh | null = null;
+  private floodAt = 0;
   /** Render-only randomness (the flicker of lightning): never the simulation's. */
   private rand = (): number => (this.seed = (this.seed * 16807) % 2147483647) / 2147483647;
 
@@ -104,17 +107,21 @@ export class BossView {
         this.body.add(seam);
       }
     }
+    if (def.swim) {
+      const geo = new THREE.PlaneGeometry(def.arena.half * 2, def.arena.half * 2);
+      geo.rotateX(-Math.PI / 2);
+      this.flood = new THREE.Mesh(geo, basic(0x3aa8b8, 0.35));
+      this.flood.visible = false;
+      this.world.add(this.flood);
+    }
     this.slamMark = floorRing(0.82, WARN);
     this.slamMark.scale.setScalar(def.moves.slam?.fist ?? 1);
     this.world.add(this.slamMark);
     this.group.add(this.body);
   }
 
-  /**
-   * `look`: where the nearest player is, for a boss whose eyes follow them. `hazards`: draw what it has
-   * set loose too (a pack's others share the first one's hazards: they are drawn once, with it).
-   */
-  update(b: Boss, time: number, dt: number, look?: Vec3, hazards = true): void {
+  /** `look`: where the nearest player is, for a boss whose eyes follow them. */
+  update(b: Boss, time: number, dt: number, look?: Vec3): void {
     const def = BOSSES[b.kind];
     this.group.position.set(b.pos.x, b.pos.y, b.pos.z);
     this.group.rotation.y = b.yaw; // three's -z is the boss's forward, as for players
@@ -129,7 +136,7 @@ export class BossView {
     this.custom?.update(b, time, warning, this.flash > 0, look);
     for (const p of this.parts) {
       const part = def.parts[p.index];
-      p.mesh.visible = partShown(part, b.stage);
+      p.mesh.visible = partShown(part, b.stage, b.attack);
       const [x, y, z] = partAt(b, part);
       p.mesh.position.set(x, y, -z);
       // Wings beat (only the drawing: the hit box stays put, a wing's width either way).
@@ -174,7 +181,15 @@ export class BossView {
       this.body.position.y = Math.sin(time * (1.6 + b.stage * 0.6)) * 0.08;
       this.body.rotation.x = b.attack === 'recover' ? -0.12 : 0;
     }
-    if (hazards) this.drawHazards(b, time);
+    // The flood: the water rises slowly to this stage's level, and stays.
+    if (this.flood && def.swim) {
+      const want = def.swim.flood[b.stage] ?? 0;
+      this.floodAt += Math.max(-dt * 0.2, Math.min(dt * 0.2, want - this.floodAt));
+      this.flood.visible = this.floodAt > 0.01;
+      this.flood.position.set(0, def.arena.floor + this.floodAt, 0);
+      (this.flood.material as THREE.MeshBasicMaterial).opacity = 0.32 + 0.05 * Math.sin(time * 1.5);
+    }
+    this.drawHazards(b, time);
   }
 
   /**
@@ -412,33 +427,44 @@ export class BossView {
           (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : 0.2 * warnK;
           break;
         }
-        case 'tail': { // a tail rising out of a pool while it warns, then slamming down flat
-          const [stem, left, right, pool] = v.parts;
+        case 'tail': { // its tail rising out of its pool while it warns, then slamming down flat
+          const [stem, left, right, mark] = v.parts;
           const top = live ? Math.max(0, 6 * (1 - (h.t - h.warn) / 0.25)) : -2 + 8 * Math.min(1, warnK * 1.3);
+          const turn = b.yaw;
           stem.position.set(h.x, floor - 2, h.z);
           stem.scale.set(1, Math.max(0.01, top + 2), 1);
-          stem.rotation.y = h.id;
+          stem.rotation.y = turn;
           for (const f of [left, right]) {
-            f.visible = top > -1.9;
             f.position.set(h.x, floor + top + 0.1, h.z);
-            f.rotation.set(0, h.id, Math.sin(time * 6) * 0.12 * (live ? 0 : 1)); // (it sways, raised)
+            f.rotation.set(0, turn, Math.sin(time * 6) * 0.12 * (live ? 0 : 1)); // (it sways, raised)
           }
-          stem.visible = top > -1.9;
-          pool.position.set(h.x, floor + 0.05, h.z);
-          pool.scale.set(h.size, 1, h.size);
-          (pool.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
+          stem.visible = left.visible = right.visible = top > -1.9;
+          // Where it comes down.
+          mark.position.set(h.x, floor + 0.06, h.z);
+          mark.scale.setScalar(h.size);
+          (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
           break;
         }
-        case 'jet': { // a thin line where it aims, then the jet itself, churning
-          const [beam, line] = v.parts;
-          const jt = BOSSES[b.kind].moves.jet!;
-          for (const m of [beam, line]) { m.position.set(h.x, floor + 0.04, h.z); m.rotation.y = h.axis ?? 0; }
+        case 'jet': { // a thin line where it aims, then the jet itself, from its mouth down to the floor and along it
+          const [fall, along, line] = v.parts;
+          const jt = BOSSES[b.kind].moves.jet!, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), land = 3.5;
+          const jaw = BOSSES[b.kind].parts.find((q) => q.name === 'jaw')!, [jx, jy, jz] = partAt(b, jaw);
+          const mouth = fromBossFrame(b, jx, jy, jz + 1.2);
+          const p1 = new THREE.Vector3(h.x + sx * land, floor + 0.6, h.z + sz * land), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
+          const d = p1.clone().sub(from), len = d.length();
+          fall.position.copy(from);
+          fall.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
+          fall.scale.set(jt.width * 0.6, jt.width * 0.6, len);
+          along.position.set(p1.x, floor + 0.02, p1.z);
+          along.rotation.set(0, h.axis ?? 0, 0);
+          along.scale.set(jt.width * (0.9 + 0.15 * Math.sin(time * 30 + h.id)), 1.3 + 0.2 * Math.sin(time * 23), Math.max(0.1, h.size - land));
+          fall.visible = along.visible = live;
+          (along.material as THREE.MeshBasicMaterial).opacity = (fall.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
+          line.position.set(h.x, floor + 0.05, h.z);
+          line.rotation.set(0, h.axis ?? 0, 0);
           line.scale.set(0.35, 1, h.size);
           line.visible = !live;
           (line.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.5 * warnK * pulse;
-          beam.visible = live;
-          beam.scale.set(jt.width * (0.9 + 0.15 * Math.sin(time * 30 + h.id)), 1.3 + 0.2 * Math.sin(time * 23), h.size);
-          (beam.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
           break;
         }
         case 'bubbles': { // bubbles boiling up where it is about to surface
@@ -668,30 +694,28 @@ export class BossView {
         break;
       }
       case 'tail': {
-        // A tail rising out of the pool: its stem and the flukes on top, and the pool lit while it rises.
+        // Its tail rising out of the pool behind it: the stem and the flukes swept up and out, as a whale's.
         const stem = new THREE.BoxGeometry(1.1, 1, 1.4);
         stem.translate(0, 0.5, 0);
-        // (each blade of the fluke swept up and out from the stem's top, as a whale's)
         const blade = (side: number) => {
           const g = new THREE.BoxGeometry(2.3, 0.32, 1.3);
           g.translate(side * 1.1, 0, 0);
           g.rotateZ(side * 0.4);
           return g;
         };
-        const pool = new THREE.PlaneGeometry(2, 2);
-        pool.rotateX(-Math.PI / 2);
-        parts.push(new THREE.Mesh(stem, basic(0x226464)), new THREE.Mesh(blade(-1), basic(0x2a7a74)), new THREE.Mesh(blade(1), basic(0x2a7a74)),
-          new THREE.Mesh(pool, basic(0x9ae8f0, 0.4)));
+        parts.push(new THREE.Mesh(stem, basic(0x1e5a5a)), new THREE.Mesh(blade(-1), basic(0x2a7a74)), new THREE.Mesh(blade(1), basic(0x2a7a74)), floorRing(0.75, 0x9ae8f0));
         break;
       }
       case 'jet': {
-        // The jet along the floor (a box stretched out along its axis), and a thin line marking its aim while it warns.
-        const beam = new THREE.BoxGeometry(1, 1, 1);
-        beam.translate(0, 0.5, 0.5);
+        // The jet: falling from its mouth to the floor, then along the floor; a thin line marking its aim first.
+        const fall = new THREE.BoxGeometry(1, 1, 1);
+        fall.translate(0, 0, 0.5);
+        const along = new THREE.BoxGeometry(1, 1, 1);
+        along.translate(0, 0.5, 0.5);
         const line = new THREE.PlaneGeometry(1, 1);
         line.rotateX(-Math.PI / 2);
         line.translate(0, 0, 0.5);
-        parts.push(new THREE.Mesh(beam, basic(0xd8f8ff, 0.75)), new THREE.Mesh(line, basic(0x9ae8f0, 0.5)));
+        parts.push(new THREE.Mesh(fall, basic(0xd8f8ff, 0.8)), new THREE.Mesh(along, basic(0xd8f8ff, 0.75)), new THREE.Mesh(line, basic(0x9ae8f0, 0.5)));
         break;
       }
       case 'bubbles':

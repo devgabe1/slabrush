@@ -237,9 +237,6 @@ kbd { font: bold 11px var(--mono); background: var(--paper); color: var(--ink); 
 .scores.boss .bossbar .hp i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; height: auto; background: linear-gradient(90deg, #ff4a1a, #ffb02a); transition: width 0.15s; }
 .scores.boss .bossbar .hp s { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--paper); }
 .scores.boss .bossbar.down .hp i { width: 0; }
-.scores.boss .bossbar .packhp { display: flex; gap: 8px; }
-.scores.boss .bossbar .packhp .hp { flex: 1; }
-.scores.boss .bossbar .packhp .hp.fallen { opacity: 0.35; }
 .banner { position: absolute; left: 0; right: 0; top: 17%; text-align: center; font: 54px/1.05 var(--display); letter-spacing: 4px; text-shadow: 4px 4px 0 #000; }
 .banner small { display: block; font: bold 15px var(--mono); letter-spacing: 2px; margin: 8px 0; opacity: 0.9; }
 .banner .count { display: block; font-size: 150px; color: var(--accent); }

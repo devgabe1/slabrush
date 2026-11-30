@@ -1178,7 +1178,7 @@ export class App {
               else if (e.move === 'spit') this.sfx.play('bigsplash', e.pos, 2.2);
               else if (e.move === 'tide') this.sfx.play('tiderise', null, 1.4);
               else if (e.move === 'whirl') this.sfx.play('whirlpool', null, 1.3);
-              else if (e.move === 'tail') this.sfx.play('bigsplash', null, 1.2); // (a tail rising out of a pool somewhere)
+              else if (e.move === 'tail') this.sfx.play('bigsplash', e.pos, 2.6); // (its tail rising behind it)
               else if (e.move === 'jet') this.sfx.play('geyser', e.pos, 2.6);
               break;
             case 'toll':
@@ -1190,6 +1190,13 @@ export class App {
             case 'geyser':
               for (let k = 0; k < 5; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k * 1.5, z: e.pos.z }, 0xb8f4ff, 8, 4, 0.6, 0.09, 3);
               this.sfx.play('geyser', e.pos, 2.4);
+              break;
+            case 'stun':
+              // Choked on its own jet: its head crashes down on the floor, water everywhere.
+              fx.explosion(e.pos, 5, false);
+              for (let k = 0; k < 3; k++) fx.burst({ x: e.pos.x, y: e.pos.y + k, z: e.pos.z }, 0x9ae8f0, 16, 7, 0.7, 0.1, 4);
+              this.sfx.play('bossfall', e.pos, 3);
+              this.renderer.shake += 1.2;
               break;
             case 'submerge':
             case 'emerge':
