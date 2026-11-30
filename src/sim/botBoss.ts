@@ -111,6 +111,14 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
       case 'bubbles':
         if (Math.abs(x - h.x) <= h.size + 1 && Math.abs(z - h.z) <= h.size + 1) return true;
         break;
+      case 'breaker': // (outside its line while a breaker is coming in: in towards the middle)
+        if (h.t < h.warn + 3 && Math.max(Math.abs(x), Math.abs(z)) > (def.moves as TideMoves).breaker.stop - 1) return true;
+        break;
+      case 'lap': { // (on the ring it is about to race round)
+        const r = Math.hypot(x - h.x, z - h.z);
+        if (Math.abs(r - h.size) < (def.moves as TideMoves).lap.width / 2 + 1.5 && y < floor + 2.5) return true;
+        break;
+      }
       case 'tail': // (where its tail is about to come down)
         if (h.t < h.warn + 0.2 && Math.hypot(x - h.x, z - h.z) <= h.size + 1.2) return true;
         break;
@@ -213,7 +221,11 @@ export function safeSpot(boss: Boss, p: Player, reaction: number, ground: (x: nu
       cands.push(v3(p.pos.x + Math.cos(a) * r, p.pos.y, p.pos.z + Math.sin(a) * r));
     }
   }
-  // High ground (the tide is coming).
+  // Inside a breaker's line (the middle of the temple), and high ground (the tide is coming).
+  const bk = (def.moves as TideMoves).breaker;
+  if (bk && boss.hazards.some((h) => h.kind === 'breaker')) {
+    for (let k = 0; k < 12; k++) { const a = (k / 12) * Math.PI * 2; cands.push(v3(Math.cos(a) * (bk.stop - 2.5), def.arena.floor, Math.sin(a) * (bk.stop - 2.5))); }
+  }
   for (const [rx, ry, rz] of def.refuges ?? []) cands.push(v3(rx, ry, rz));
   // The STORMWING's platforms, and the bridges between them (halfway between two that are a bridge apart).
   const ps = def.arena.platforms ?? [];

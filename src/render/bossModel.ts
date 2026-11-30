@@ -427,6 +427,29 @@ export class BossView {
           (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : 0.2 * warnK;
           break;
         }
+        case 'breaker': { // the water churning along the walls while it warns, its line glowing; then the wall of water rolling in
+          const bk = BOSSES[b.kind].moves.breaker!, walls = v.parts.slice(0, 4), lines = v.parts.slice(4);
+          const at = live ? h.size : half - 0.3, tall = live ? bk.height : 0.4 + 0.5 * warnK * pulse, thick = live ? 1.4 : 0.6;
+          walls.forEach((m, i) => {
+            const alongX = i < 2, s = i % 2 ? -1 : 1;
+            m.position.set(alongX ? 0 : s * at, floor + tall / 2, alongX ? s * at : 0);
+            m.scale.set(alongX ? at * 2 : thick, tall, alongX ? thick : at * 2);
+            (m.material as THREE.MeshBasicMaterial).opacity = live ? 0.75 : 0.5;
+          });
+          lines.forEach((m, i) => {
+            const alongX = i < 2, s = i % 2 ? -1 : 1;
+            m.position.set(alongX ? 0 : s * bk.stop, floor + 0.08, alongX ? s * bk.stop : 0);
+            m.scale.set(alongX ? bk.stop * 2 : 0.3, 0.12, alongX ? 0.3 : bk.stop * 2);
+            m.visible = h.size > bk.stop + 0.2;
+            (m.material as THREE.MeshBasicMaterial).opacity = 0.5 + 0.4 * pulse;
+          });
+          break;
+        }
+        case 'lap': { // the ring it will race round, glowing while it warns, fading as it goes
+          a.position.set(h.x, floor + 0.07, h.z);
+          am.opacity = live ? 0.25 * (1 - Math.min(1, (h.t - h.warn) / Math.max(0.1, h.life))) : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
+          break;
+        }
         case 'tail': { // its tail rising out of its pool while it warns, then slamming down flat
           const [stem, left, right, mark] = v.parts;
           const top = live ? Math.max(0, 6 * (1 - (h.t - h.warn) / 0.25)) : -2 + 8 * Math.min(1, warnK * 1.3);
@@ -688,6 +711,19 @@ export class BossView {
         const inner = new THREE.Mesh(new THREE.RingGeometry(0.3, 1, 32, 1, 0, Math.PI * 1.3), basic(0xd8ffff, 0.6));
         outer.rotation.x = inner.rotation.x = -Math.PI / 2;
         parts.push(outer, inner);
+        break;
+      }
+      case 'breaker': {
+        // Four walls of water (one along each side of the temple's square), and four glowing strips marking its line.
+        for (let i = 0; i < 4; i++) parts.push(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0x9ae8f0, 0.7)));
+        for (let i = 0; i < 4; i++) parts.push(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0xe8fff8, 0.7)));
+        break;
+      }
+      case 'lap': {
+        // The ring it will race round, a band on the floor as wide as it is (its radius never changes).
+        const w = BOSSES[this.kind].moves.lap!.width / 2, geo = new THREE.RingGeometry(Math.max(0.1, h.size - w), h.size + w, 96);
+        geo.rotateX(-Math.PI / 2);
+        parts.push(new THREE.Mesh(geo, basic(0x9ae8f0, 0.4)));
         break;
       }
       case 'tail': {

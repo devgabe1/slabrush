@@ -947,6 +947,82 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
   check('TIDECALLER: while it holds the tide in, it makes no other move', ups.length === 0 && hitsOn(e, p) === 0, `${ups.length} moves, ${hitsOn(e, p)} hits`);
 }
 {
+  // The breaker: water churns along the walls, then a wall of water rolls in from them to its line round the
+  // inner court. Outside the line nowhere is safe (not even an altar); inside it, nothing reaches you.
+  const bk = tmv.breaker;
+  const { sim, team: [edge, altar, inside] } = fight(3, false, 6, 'tidecaller');
+  const b = sim.boss!;
+  b.poolT = -99;
+  force(sim, 'breaker');
+  const e = run(sim, [edge, altar, inside], bk.warn + (22 - bk.stop) / bk.speed + 1, () => {
+    hold(edge, 20, -3); hold(altar, 19, 19, 3.22); hold(inside, -5, 6); sim.boss!.poolT = -99;
+  });
+  check('TIDECALLER: the breaker rolls over whoever stays by the walls', hitsOn(e, edge) === 1);
+  check('TIDECALLER: ...and over the altars too', hitsOn(e, altar) === 1);
+  check('TIDECALLER: inside its line it does not reach you', hitsOn(e, inside) === 0);
+  check('TIDECALLER: there is time to get inside its line from the walls', bk.warn + (22 - bk.stop - 1) / bk.speed > (22 - bk.stop + 1) / MOVE.runSpeed + 0.5);
+}
+{
+  // The spit volley: globs in a line along your path. Walk steadily on and you walk into them; turn when
+  // it is thrown and they come down where you would have been.
+  const volley = (turn: boolean) => {
+    const { sim, team: [p] } = fight(1, true, 4, 'tidecaller');
+    const b = sim.boss!;
+    b.poolT = -99;
+    let x = -15, dir = 1;
+    hold(p, x, -19);
+    p.vel = v3(MOVE.runSpeed, 0, 0);
+    force(sim, 'spit');
+    return hitsOn(run(sim, [p], tmv.spit.flight + 1, () => {
+      if (turn && sim.boss!.hazards.some((h) => h.kind === 'slab')) dir = -1;
+      x += dir * MOVE.runSpeed * DT;
+      hold(p, x, -19);
+      p.vel = v3(dir * MOVE.runSpeed, 0, 0);
+    }), p);
+  };
+  check('TIDECALLER: walk steadily along a wall and its volley comes down on you', volley(false) >= 1);
+  check('TIDECALLER: turn back as it spits and the volley falls where you would have been', volley(true) === 0);
+}
+{
+  // The lap: from a side pool in HIGH TIDE it races half way round the temple to the pool opposite, along a
+  // ring marked first, running down whoever is on it; off the ring (inside it or out by the walls), it misses you.
+  const sw = BOSSES.tidecaller.swim!;
+  const { sim, team: [onRing, inner, outer] } = fight(3, false, 7, 'tidecaller');
+  const b = sim.boss!;
+  toStage(sim, 1);
+  b.pool = 4; b.pos.x = sw.pools[4].x; b.pos.z = sw.pools[4].z; b.poolT = -99; // (the east pool)
+  hold(onRing, 0, 14.2); hold(inner, 0, 8); hold(outer, 0, 20); // (on the south side: one way round passes them)
+  b.attack = 'idle'; b.cooldown = 0;
+  const moves = BOSSES.tidecaller.stageMoves[1], saved = { ...moves };
+  for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+  moves.lap = 1;
+  const e = run(sim, [onRing, inner, outer], tmv.lap.windup + (Math.PI * 14) / tmv.lap.speed + 0.5, () => {
+    hold(onRing, 0, 14.2); hold(inner, 0, 8); hold(outer, 0, 20); sim.boss!.poolT = -99;
+  }, true);
+  for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+  Object.assign(moves, saved);
+  const marked = e.some((x) => x.t === 'boss' && x.kind === 'windup' && (x as { move?: string }).move === 'lap');
+  check('TIDECALLER: in HIGH TIDE it races half a lap round the temple, to the pool opposite', marked && b.pool === 3);
+  check('TIDECALLER: whoever is on its ring is run down', hitsOn(e, onRing) === 1);
+  check('TIDECALLER: off the ring, inside it or out by the walls, it misses you', hitsOn(e, inner) === 0 && hitsOn(e, outer) === 0);
+}
+{
+  // Walking round by the walls is no way through it: in a minute of LOW TIDE, someone who never stops
+  // circling the temple's edge is still caught (the breaker, the volleys along their path).
+  const { sim, team: [p] } = fight(1, false, 12, 'tidecaller');
+  let a = 0;
+  const e = run(sim, [p], 60, () => {
+    a += (MOVE.runSpeed / 19) * DT;
+    // (round the square's edge, 19 m out: on the terraces at the corners)
+    const x = Math.max(-19, Math.min(19, Math.cos(a) * 27)), z = Math.max(-19, Math.min(19, Math.sin(a) * 27));
+    const corner = Math.abs(x) > 12 && Math.abs(z) > 12;
+    hold(p, x, z, corner ? 1.62 : 0.02);
+    p.vel = v3(-Math.sin(a) * MOVE.runSpeed, 0, Math.cos(a) * MOVE.runSpeed);
+    p.health = 100;
+  }, true);
+  check('TIDECALLER: circling the edges, it still catches you', hitsOn(e, p) >= 4, `${hitsOn(e, p)} hits in a minute`);
+}
+{
   // Counterplay: its throat sac swells only while it winds up the jet. Shoot enough into it and the jet
   // never comes: it chokes, its head crashing to the floor in front of it for a while (hit it there).
   const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
