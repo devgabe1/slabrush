@@ -4,6 +4,7 @@ import { PLAYER, TEAM } from '../config/game';
 import type { Icon, InvEntry } from '../maps/editor';
 import type { HotbarSlot } from '../net/session';
 import { LOOK_LABELS, LOOK_PARTS, randomLook } from '../config/looks';
+import { BOSS_THEMES } from '../config/music';
 import { cleanMode, type GameMode, type RosterPlayer } from '../sim/match';
 import { VOICE } from '../audio/voiceRules';
 import { keyboardLockSupported, keyboardLocked, toggleFullscreen } from './fullscreen';
@@ -407,6 +408,8 @@ export class Menus {
     this.songShown = song?.id ?? '';
     const off = s.musicVolume === 0 || s.volume === 0;
     const liked = !!song && s.likedSongs.includes(song.id);
+    // A boss's theme has a name instead of a song number, and is neither liked nor blocked.
+    const theme = song?.boss ? BOSS_THEMES[song.boss] : null;
     const icon = (path: string) => `<svg viewBox="0 0 16 16" aria-hidden="true">${path}</svg>`;
     const tool = (act: string, svg: string, label: string, opts = '') =>
       `<button data-act="${act}" class="tool" title="${label}" ${opts}>${icon(svg)}<small>${label}</small></button>`;
@@ -423,8 +426,8 @@ export class Menus {
     return `<h3>${t('MUSIC')}</h3>
       <div class="card ${song ? '' : 'idle'}">
         ${song ? `
-        <div class="kind">${song.mood === 'match' ? t('BATTLE SONG') : t('MENU SONG')}</div>
-        <div class="title"><b>${song.id}</b>${liked ? `<span class="heart" title="${t('LIKED')}">${icon(ICON_HEART)}</span>` : ''}</div>
+        <div class="kind">${theme ? t('BOSS THEME') : song.mood === 'match' ? t('BATTLE SONG') : t('MENU SONG')}</div>
+        <div class="title"><b>${theme ? t(theme.title) : song.id}</b>${liked ? `<span class="heart" title="${t('LIKED')}">${icon(ICON_HEART)}</span>` : ''}</div>
         <div class="songinfo">${noteName(song.root)} ${modeLabel(song.mode)} · ${song.bpm} BPM · ${METER[song.steps] ?? ''}</div>
         <div class="bar"><i data-songbar style="width:${pct.toFixed(1)}%"></i></div>
         <div class="time" data-songtime>${clock(song.elapsed)} / ${clock(song.length)}</div>`
@@ -433,8 +436,8 @@ export class Menus {
       </div>
       <div class="tools">
         ${tool('songprev', ICON_PREV, t('PREV'), off ? 'disabled' : '')}
-        ${tool('songlike', ICON_HEART, liked ? t('LIKED') : t('LIKE'), `${song ? '' : 'disabled'} aria-pressed="${liked}"`).replace('class="tool"', `class="tool${liked ? ' on' : ''}"`)}
-        ${tool('songblock', ICON_BAN, t('NEVER AGAIN'), song ? '' : 'disabled')}
+        ${tool('songlike', ICON_HEART, liked ? t('LIKED') : t('LIKE'), `${song && !theme ? '' : 'disabled'} aria-pressed="${liked}"`).replace('class="tool"', `class="tool${liked ? ' on' : ''}"`)}
+        ${tool('songblock', ICON_BAN, t('NEVER AGAIN'), song && !theme ? '' : 'disabled')}
         ${tool('songnext', ICON_NEXT, t('NEXT'), off ? 'disabled' : '')}
       </div>
       <div class="songpick">
@@ -1026,8 +1029,9 @@ export class Menus {
       case 'songnext': this.cb.onSong('next'); break;
       case 'songplay': this.playTyped(); break;
       case 'songlike': {
-        const id = this.cb.songInfo()?.id;
-        if (!id) break;
+        const song = this.cb.songInfo();
+        const id = song?.id;
+        if (!id || song.boss) break;
         const s = this.settings;
         s.likedSongs = s.likedSongs.includes(id) ? s.likedSongs.filter((x) => x !== id) : [...s.likedSongs, id].slice(-SONG_LIST_MAX);
         this.changed();
@@ -1036,8 +1040,9 @@ export class Menus {
       }
       case 'songblock': {
         // Never again: off the liked list too, and on to the next song now.
-        const id = this.cb.songInfo()?.id;
-        if (!id) break;
+        const song = this.cb.songInfo();
+        const id = song?.id;
+        if (!id || song.boss) break;
         const s = this.settings;
         s.likedSongs = s.likedSongs.filter((x) => x !== id);
         s.blockedSongs = [...s.blockedSongs.filter((x) => x !== id), id].slice(-SONG_LIST_MAX);

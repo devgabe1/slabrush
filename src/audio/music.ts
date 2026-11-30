@@ -1,5 +1,6 @@
-import { MUSIC } from '../config/music';
-import { Composer, pickSong, songId, type Bar, type Mood, type MusicNote, type SongFilter, type SongRef } from './composer';
+import { BOSS_THEMES, MUSIC } from '../config/music';
+import type { BossId } from '../config/boss';
+import { Composer, SONG_MAX, pickSong, songId, type Bar, type Mood, type MusicNote, type SongFilter, type SongRef } from './composer';
 import { loudness } from './sfx';
 
 // The soundtrack's synth: plays the bars the composer writes (composer.ts).
@@ -35,7 +36,12 @@ export interface SongInfo {
   /** Seconds: how long the song is, and how far into it we are. */
   length: number;
   elapsed: number;
+  /** A boss's theme song: which boss (it has no song number to like or block). */
+  boss?: BossId;
 }
+
+/** A song to play: an ordinary one by its number, or a boss's theme (`seed` picks the arrangement). */
+type Pick = SongRef & { boss?: BossId };
 
 /** How many songs back PREV can go. */
 const HISTORY = 50;
@@ -61,14 +67,16 @@ export class Music {
   private level: GainNode | null = null;
   private volume: number = MUSIC.volume;
   private mood: MusicMood = 'off';
-  private song: { composer: Composer; chain: Chain; id: string; start: number } | null = null;
+  /** The boss being fought: in battle, its theme plays instead of ordinary battle songs. */
+  private boss: BossId | null = null;
+  private song: { composer: Composer; chain: Chain; id: string; start: number; boss?: BossId } | null = null;
   /** The player's likes and blocks (from the settings). */
   private taste: SongFilter = { liked: [], blocked: [], favouritesOnly: false };
   /** Songs heard, oldest first, and where in that list we are (PREV steps back, NEXT forward again). */
   private history: SongRef[] = [];
   private at = -1;
   /** A song asked for (PLAY, PREV, NEXT through the history): it starts at the next tick. */
-  private queued: SongRef | null = null;
+  private queued: Pick | null = null;
   /** When the next bar starts, and (between songs) when the next song may start: audio clock seconds. */
   private nextAt = 0;
   private waitUntil = 0;
@@ -164,10 +172,16 @@ export class Music {
     if (this.ctx && this.level && !this.away) this.level.gain.setTargetAtTime(loudness(v), this.ctx.currentTime, 0.05);
   }
 
-  /** Menu music, battle music, or none. A change fades the song out and starts one of the new kind. */
-  setMood(m: MusicMood): void {
-    if (m === this.mood) return;
+  /**
+   * Menu music, battle music, or none. A change fades the song out and starts one of the new kind.
+   * `boss`: in a boss fight, its theme (BOSS_THEMES) instead of an ordinary battle song; a new boss
+   * (the gauntlet's next round) changes the song too.
+   */
+  setMood(m: MusicMood, boss: BossId | null = null): void {
+    const theme = m === 'match' ? boss : null;
+    if (m === this.mood && theme === this.boss) return;
     this.mood = m;
+    this.boss = theme;
     const ctx = this.ctx;
     if (!ctx) return;
     if (this.song) this.fadeOut(this.song.chain, ctx.currentTime, MUSIC.fade);
@@ -186,6 +200,7 @@ export class Music {
     return {
       id: s.id, mood: c.mood, root: c.root, mode: c.modeName, bpm: c.bpm, steps: c.steps,
       length: c.length, elapsed: Math.max(0, Math.min(c.length, (this.away ? this.awayAt : ctx.currentTime) - s.start)), // (held while the tab is hidden)
+      ...(s.boss ? { boss: s.boss } : {}),
     };
   }
 
@@ -197,6 +212,8 @@ export class Music {
 
   /** The next song now: forward through the history after PREV, otherwise a new one. */
   next(): void {
+    // In a boss fight, NEXT is the same theme played another way.
+    if (this.boss) { this.cut(null); return; }
     if (this.at < this.history.length - 1) this.cut(this.history[++this.at]);
     else this.cut(null);
   }
@@ -223,7 +240,7 @@ export class Music {
   }
 
   /** Stop what is playing (fading it out) and start `ref`, or a new song of the mood, straight away. */
-  private cut(ref: SongRef | null): void {
+  private cut(ref: Pick | null): void {
     const ctx = this.ctx;
     if (!ctx || this.mood === 'off') return;
     if (this.song) this.fadeOut(this.song.chain, ctx.currentTime, 0.5);
@@ -267,7 +284,9 @@ export class Music {
   }
 
   /** A song not asked for: chosen by the player's likes and blocks, and added to the history. */
-  private newSong(mood: Mood): SongRef {
+  private newSong(mood: Mood): Pick {
+    // A boss's theme, arranged afresh: not in the history, which holds song numbers.
+    if (this.boss && mood === 'match') return { mood, seed: 1 + Math.floor(Math.random() * SONG_MAX), boss: this.boss };
     const last = this.history[this.at];
     // (Math.random: the music is client-side only, so no peer needs to agree with it.)
     const ref = { mood, seed: pickSong(mood, this.taste, Math.random, last && songId(last.mood, last.seed)) };
@@ -275,12 +294,14 @@ export class Music {
     return ref;
   }
 
-  private startSong(ref: SongRef, at: number): void {
+  private startSong(ref: Pick, at: number): void {
     const chain = this.buildChain(this.out, ref.mood);
     // Every song fades in, so the music never starts with a jump (the first click, a match starting).
     chain.gain.gain.setValueAtTime(0, at);
     chain.gain.gain.linearRampToValueAtTime(1, at + MUSIC.fadeIn);
-    this.song = { composer: new Composer(ref.seed, ref.mood), chain, id: songId(ref.mood, ref.seed), start: at };
+    const composer = new Composer(ref.seed, ref.mood, ref.boss && BOSS_THEMES[ref.boss]);
+    const id = ref.boss ? `${ref.boss}-${ref.seed}` : songId(ref.mood, ref.seed);
+    this.song = { composer, chain, id, start: at, ...(ref.boss ? { boss: ref.boss } : {}) };
     this.nextAt = at;
   }
 
@@ -295,13 +316,13 @@ export class Music {
    * Render part of a song offline (development, and to check the mix): the
    * same synthesis as live play, into a stereo buffer.
    */
-  static async render(seed: number, mood: Mood, seconds: number, sampleRate = 44100): Promise<AudioBuffer> {
+  static async render(seed: number, mood: Mood, seconds: number, sampleRate = 44100, boss?: BossId): Promise<AudioBuffer> {
     const ctx = new OfflineAudioContext(2, Math.ceil(seconds * sampleRate), sampleRate);
     const m = new Music();
     m.setup(ctx);
     m.out.connect(ctx.destination);
     const chain = m.buildChain(m.out, mood);
-    const c = new Composer(seed, mood);
+    const c = new Composer(seed, mood, boss && BOSS_THEMES[boss]);
     // Bars are added while it renders, a little ahead, as live play does: all
     // of them up front would keep thousands of nodes waiting in the graph.
     let t = 0.05;
