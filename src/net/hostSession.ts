@@ -10,7 +10,7 @@ import { COURSES } from '../maps/parkour';
 import { CUSTOM_MAPS } from '../maps/custom';
 import { pickTeamMap } from '../maps/teamMaps';
 import { BOSS_ARENAS, arenaMapId } from '../maps/bossArenas';
-import { bossDone, type Boss } from '../sim/boss';
+import type { Boss } from '../sim/boss';
 import { RACE, awardPoints, fellOff, raceCourse, raceCourses, touching } from '../sim/race';
 import { GameSim, isDual } from '../sim/game';
 import type { MapDef } from '../sim/map';
@@ -655,10 +655,8 @@ export class HostSession implements Session {
     const b = sim.boss;
     // Nobody left on their feet (everyone down or out): the fight is lost.
     const standing = sim.players.some((p) => p.alive && p.downT <= 0);
-    // (Won once every body of it is down: a pack's last one too.)
-    const done = b ? bossDone(b) : -1;
-    if (b && done >= BOSS_END_DELAY) this.endBossFight(true);
-    else if (b && done < 0 && sim.players.length && !standing) this.loseBossFight();
+    if (b && b.attack === 'down' && b.attackT >= BOSS_END_DELAY) this.endBossFight(true);
+    else if (b && b.attack !== 'down' && sim.players.length && !standing) this.loseBossFight();
     else if (changed) this.broadcastMatch();
   }
 
@@ -926,7 +924,7 @@ export function teamEnds<S extends { pos: { x: number; z: number } }>(spawns: S[
 export function snapBoss(b: Boss): SnapBoss {
   return {
     k: b.kind, x: r3(b.pos.x), y: r3(b.pos.y), z: r3(b.pos.z), a: r3(b.yaw), h: b.hp, m: b.maxHp, s: b.stage, t: b.attack, u: r3(b.attackT),
-    ...(b.pack ? { pk: b.pack.map((x) => ({ x: r3(x.pos.x), y: r3(x.pos.y), z: r3(x.pos.z), a: r3(x.yaw), h: x.hp, m: x.maxHp, t: x.attack, u: r3(x.attackT) })) } : {}),
+    ...(b.reach ? { r: r3(b.reach) } : {}),
     ...(b.hazards.length ? {
       hz: b.hazards.map((h) => ({
         i: h.id, k: h.kind, x: r3(h.x), y: r3(h.y), z: r3(h.z), t: r3(h.t), w: r3(h.warn), l: r3(h.life), s: r3(h.size),

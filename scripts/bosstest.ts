@@ -8,7 +8,7 @@ import { Rng } from '../src/core/rng';
 import { v3, vcopy, vlen, vsub, type Vec3 } from '../src/core/vec';
 import { BOSS_ARENAS, arenaMapId, bossArena } from '../src/maps/bossArenas';
 import { HULL } from '../src/sim/pmove';
-import { bossBodies, bossBoxes, bossDone, bossLife, type Boss, bossCentre, inRingGap, ringOf, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
+import { bossBoxes, bossCentre, glideAt, fromBossFrame, inRingGap, ringOf, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
 import { GameSim } from '../src/sim/game';
 import { playSolids } from '../src/sim/map';
 import { BTN, emptyCmd, type InputCmd, type Player } from '../src/sim/types';
@@ -96,7 +96,7 @@ function fight(n = 1, calm = true, seed = 7, kind: BossId = 'foundry'): { sim: G
   const team: Player[] = [];
   for (let i = 0; i < n; i++) team.push(sim.addPlayer(i + 1, `P${i + 1}`, 0xffffff, null, map.spawns[i], 0));
   sim.startBoss(kind, arena.boss.pos, arena.boss.yaw, n);
-  if (calm) for (const x of bossBodies(sim.boss!)) x.cooldown = 1e9; // (a pack: all of them)
+  if (calm) sim.boss!.cooldown = 1e9;
   return sim.players.length ? { sim, team } : { sim, team };
 }
 const aimAt = (p: Player, x: number, y: number, z: number): { yaw: number; pitch: number } => {
@@ -253,12 +253,6 @@ function force(sim: GameSim, move: BossMove): void {
 /** Put the boss in a stage (by its hit points, as a fight would). */
 function toStage(sim: GameSim, stage: number): void {
   const b = sim.boss!;
-  if (b.pack) {
-    // A pack: as many of them fallen as the stage is in.
-    b.pack.forEach((x, i) => { if (i < stage) { x.hp = 0; x.attack = 'down'; x.attackT = 0; } });
-    for (const x of bossBodies(b)) x.stage = stage;
-    return;
-  }
   b.hp = Math.floor(b.maxHp * (stage === 0 ? 1 : BOSSES[b.kind].stages[stage - 1]) - 1);
   b.stage = stage;
 }
@@ -268,7 +262,7 @@ function run(sim: GameSim, team: Player[], secs: number, each?: () => void, free
   const all: ReturnType<typeof evs> = [];
   for (let t = 0; t < secs * 60; t++) {
     heal(team);
-    if (!free) for (const x of bossBodies(sim.boss!)) if (x.attack === 'idle') x.cooldown = 1e9;
+    if (!free && sim.boss!.attack === 'idle') sim.boss!.cooldown = 1e9;
     each?.();
     sim.step();
     all.push(...evs(sim));
@@ -281,19 +275,11 @@ for (const kind of BOSS_IDS) {
   for (let stage = 0; stage < 3; stage++) {
     const { sim, team } = fight(3, false, 11 + stage, kind);
     toStage(sim, stage);
-    // (A pack: each of them on its own, as each picks its own moves.)
-    const seq = new Map<Boss, string[]>();
-    const moves = run(sim, team, 150, () => {
-      for (const x of bossBodies(sim.boss!)) {
-        if (x.attackT !== 0 || !BOSSES[kind].stageMoves.some((t) => x.attack in t)) continue;
-        const l = seq.get(x) ?? []; if (l[l.length - 1] !== `${x.attack}@${sim.tick}`) l.push(`${x.attack}@${sim.tick}`); seq.set(x, l);
-      }
-    }, true).filter((e) => e.t === 'boss' && e.kind === 'windup').map((e) => (e as { move: string }).move);
-    const own = [...seq.values()].map((l) => l.map((m) => m.split('@')[0]));
+    const moves = run(sim, team, 150, undefined, true).filter((e) => e.t === 'boss' && e.kind === 'windup').map((e) => (e as { move: string }).move);
     const want = Object.keys(bd.stageMoves[stage]).sort().join();
     const used = [...new Set(moves)].sort().join();
     check(`${kind} stage ${stage + 1} (${bd.stageNames[stage]}): it uses all of its moves and only those`, used === want, `used ${used}`);
-    check(`${kind} stage ${stage + 1}: never the same move three times running`, (bd.pack ? own : [moves]).every((l) => l.every((m, i) => i < 2 || !(m === l[i - 1] && m === l[i - 2]))));
+    check(`${kind} stage ${stage + 1}: never the same move three times running`, moves.every((m, i) => i < 2 || !(m === moves[i - 1] && m === moves[i - 2])));
     if (kind === 'foundry') {
       const spots = sim.boss!.hazards; // (whatever is about at the end)
       check(`stage ${stage + 1}: nothing lands in the pit`, spots.filter((h) => h.kind === 'tile' || h.kind === 'drop' || h.kind === 'slab')
@@ -821,108 +807,114 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
   run(s2, [q], tmv.whirl.warn + 0.2, () => { q.pos.x = 8; q.pos.z = 3; });
   check('TIDECALLER: a whirlpool drags you towards its pool', q.wind.x < 0 && q.wind.z < 0);
 }
-
-// Three serpents: each in its own pool, each with its own share of the hit points; each that falls
-// brings on the next stage for the others, and the fight is won only once all three are down.
-const pk = BOSSES.tidecaller.pack!;
-const hurt = (sim: GameSim, dmg: number, at: Vec3) => (sim as unknown as { hurtBoss(d: number, by: number, at: Vec3): void }).hurtBoss(dmg, 1, at);
 {
-  const { sim } = fight(3, true, 3, 'tidecaller');
-  const all = bossBodies(sim.boss!);
-  check('TIDECALLER: three serpents, each in its own pool', all.length === pk.count && new Set(all.map((x) => x.pool)).size === pk.count
-    && all.every((x) => { const q = swm.pools[x.pool!]; return x.pos.x === q.x && x.pos.z === q.z; }));
-  const one = bossHp(BOSSES.tidecaller, 3);
-  check('TIDECALLER: together they are stronger than one alone was', all.every((x) => x.maxHp === Math.round(one * pk.share)) && all.length * pk.share > 1);
-  // A blow lands on the one it hits, and only that one.
-  const [a, b2, c] = all;
-  hurt(sim, 100, bossCentre(b2));
-  check('TIDECALLER: a hit hurts the serpent it lands on, only that one', b2.hp === b2.maxHp - 100 && a.hp === a.maxHp && c.hp === c.maxHp);
-  // One falls: the next stage for the others, who fight on.
-  const e1 = run(sim, [], 0, () => {});
-  hurt(sim, b2.hp, bossCentre(b2));
-  check('TIDECALLER: one falls, the next stage starts for the others', b2.attack === 'down' && a.stage === 1 && c.stage === 1 && bossDone(sim.boss!) < 0);
-  void e1;
-  hurt(sim, a.hp, bossCentre(a));
-  check('TIDECALLER: the first of them falling is not the end either', a.attack === 'down' && c.stage === 2 && bossDone(sim.boss!) < 0 && bossLife(sim.boss!).hp === c.hp);
-  hurt(sim, c.hp, bossCentre(c));
-  run(sim, [], 0.5);
-  check('TIDECALLER: all three down, and the fight is won', bossDone(sim.boss!) >= 0.4 && bossLife(sim.boss!).hp === 0);
-}
-{
-  // Swimming between pools, they never come up in one another of them holds.
-  const { sim, team } = fight(3, false, 8, 'tidecaller');
-  let clash = 0, dives = 0;
-  run(sim, team, 90, () => {
-    const up = bossBodies(sim.boss!).filter((x) => x.hp > 0 && !x.hidden);
-    if (new Set(up.map((x) => x.pool)).size < up.length) clash++;
-    for (const x of bossBodies(sim.boss!)) if (x.attack === 'submerge' && x.attackT === 0) dives++;
-  }, true);
-  check('TIDECALLER: the three never share a pool', clash === 0 && dives >= 3, `${dives} dives`);
-}
-{
-  // Its tail rises out of an empty pool and slams down: whoever is in that pool is thrown out, and a
-  // ring of water rolls out from it (jump it).
+  // Its tail: it ducks its head and its own tail rises out of its pool behind it, then slams down;
+  // a ring of water rolls out from its pool (jump it).
   const { sim, team } = fight(3, false, 4, 'tidecaller');
-  const [inPool, still, air] = team;
-  const lead = sim.boss!;
-  for (const x of bossBodies(lead)) x.poolT = -99; // (nobody dives meanwhile)
-  inPool.pos = v3(0, 0.02, 14); // (the south pool, empty: nearest them)
+  const [behind, still, air] = team;
+  const b = sim.boss!;
+  b.poolT = -99; // (it stays put meanwhile)
   force(sim, 'tail');
   sim.step();
-  const tail = lead.hazards.find((h) => h.kind === 'tail');
-  check('TIDECALLER: its tail rises out of an empty pool, near someone', !!tail && !bossBodies(lead).some((x) => swm.pools[x.pool!].x === tail.x && swm.pools[x.pool!].z === tail.z));
+  const tail = b.hazards.find((h) => h.kind === 'tail'), back = fromBossFrame(b, 0, 0, -2.2);
+  check('TIDECALLER: its tail rises right behind it, in its own pool', !!tail && Math.hypot(tail.x - back.x, tail.z - back.z) < 0.3);
   if (tail) {
-    const sx = tail.x + 9, sz = tail.z, ax = tail.x - 9;
     const e = run(sim, team, tmv.tail.warn + (10 - tmv.tail.start) / tmv.tail.speed, () => {
-      hold(inPool, tail.x + 0.5, tail.z + 0.5); hold(still, sx, sz); hold(air, ax, tail.z, tmv.tail.height + 0.15);
+      hold(behind, tail.x + 0.4, tail.z); hold(still, b.pos.x + 9, b.pos.z + 0.5); hold(air, b.pos.x - 9, b.pos.z + 0.5, tmv.tail.height + 0.15);
     });
-    check('TIDECALLER: the tail slams down on whoever is in its pool', hitsOn(e, inPool) >= 1);
+    check('TIDECALLER: the tail slams down on whoever is under it', hitsOn(e, behind) >= 1);
     check('TIDECALLER: its ring of water hits whoever stands on the floor', hitsOn(e, still) === 1);
     check('TIDECALLER: ...and passes under whoever jumps it', hitsOn(e, air) === 0);
   }
 }
 {
-  // A jet of water follows its target: whoever stands still in it is hurt again and again; whoever
-  // keeps running across it outruns it.
-  const jetHits = (running: boolean) => {
+  // Its jet: from its mouth, its head following the jet, which follows its target. Stand in it and it
+  // keeps hurting; run across it and it cannot keep up.
+  const jetRun = (running: boolean) => {
     const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
-    const lead = sim.boss!;
-    for (const x of bossBodies(lead)) x.poolT = -99;
+    const b = sim.boss!;
+    b.poolT = -99;
     p.pos = v3(0, 0.02, 10);
+    b.target = p.id;
     force(sim, 'jet');
-    let a = Math.PI / 2; // (round the middle pool, 10 m out)
-    return hitsOn(run(sim, [p], tmv.jet.warn + tmv.jet.live, () => {
-      if (sim.boss!.hazards.some((h) => h.kind === 'jet' && h.t >= h.warn - 0.3) && running) a += (8 / 10) * DT;
+    let a = Math.PI / 2, faced = true; // (round the middle pool, 10 m out)
+    const e = run(sim, [p], tmv.jet.warn + tmv.jet.live, () => {
+      const j = sim.boss!.hazards.find((h) => h.kind === 'jet');
+      if (j && j.t >= j.warn - 0.3 && running) a += (8 / 10) * DT;
+      if (j && Math.abs(Math.atan2(Math.sin(b.yaw - j.axis! - Math.PI), Math.cos(b.yaw - j.axis! - Math.PI))) > 0.01) faced = false;
       hold(p, Math.cos(a) * 10 * (running ? 1 : 0), Math.sin(a) * 10);
-    }), p);
+    });
+    return { hits: hitsOn(e, p), faced };
   };
-  const still = jetHits(false), moving = jetHits(true);
-  check('TIDECALLER: its jet keeps hurting whoever stands in it', still >= 5, `${still} hits`);
-  check('TIDECALLER: run across it and it cannot keep up', moving <= 2, `${moving} hits`);
+  const still = jetRun(false), moving = jetRun(true);
+  check('TIDECALLER: its jet keeps hurting whoever stands in it', still.hits >= 5, `${still.hits} hits`);
+  check('TIDECALLER: run across it and it cannot keep up', moving.hits <= 2, `${moving.hits} hits`);
+  check('TIDECALLER: its head follows its jet', still.faced && moving.faced);
 }
 {
-  // They hunt together: now and then a bite brings a second serpent biting at the same player.
-  let pincers = 0;
-  for (const seed of [1, 2, 3, 4, 5, 6]) {
-    const { sim, team } = fight(3, false, seed, 'tidecaller');
-    toStage(sim, 0);
-    run(sim, team, 60, () => {
-      const biting = bossBodies(sim.boss!).filter((x) => x.attack === 'bite' && x.attackT === 0);
-      if (biting.length >= 2) pincers++;
-    }, true);
-  }
-  check('TIDECALLER: now and then two of them bite at once, from two pools', pincers >= 1, `${pincers} times`);
-  // ...and only so many of them wind up a move at once; one tide at a time.
-  const { sim, team } = fight(3, false, 2, 'tidecaller');
+  // Counterplay: its throat sac swells only while it winds up the jet. Shoot enough into it and the jet
+  // never comes: it chokes, its head crashing to the floor in front of it for a while (hit it there).
+  const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+  const b = sim.boss!;
+  b.poolT = -99;
+  check('TIDECALLER: no throat sac to shoot while it is not winding up a jet', !bossParts(b).some((q) => q.name === 'sac'));
+  b.attack = 'jet'; b.attackT = 0; b.crack = 0; b.cooldown = 1e9;
+  run(sim, [p], tmv.jet.windup * 0.5);
+  const sac = bossBoxes(b).find((q) => q.name === 'sac');
+  check('TIDECALLER: winding up its jet, its throat sac swells (a weak spot)', !!sac && sac.weak > 2);
+  const hurt = (dmg: number) => (sim as unknown as { hurtBoss(d: number, by: number, at: Vec3, mult?: number): void })
+    .hurtBoss(dmg, p.id, v3((sac!.min.x + sac!.max.x) / 2, (sac!.min.y + sac!.max.y) / 2, (sac!.min.z + sac!.max.z) / 2));
+  hurt(tmv.jet.crack / 3);
+  check('TIDECALLER: a scratch on the sac is not enough', b.attack === 'jet');
+  const e = run(sim, [p], 0, () => {});
+  hurt(tmv.jet.crack);
+  const choked = sim.events.some((x) => x.t === 'boss' && x.kind === 'stun');
+  check('TIDECALLER: enough into the sac and it chokes on its jet', (b.attack as string) === 'recover' && choked);
+  void e;
+  const head = () => bossBoxes(b).find((q) => q.name === 'head')!;
+  check('TIDECALLER: choked, its head lies on the floor in front of it', head().min.y < 1.5);
+  run(sim, [p], tmv.jet.stun - 0.3);
+  check('TIDECALLER: ...for a while', (b.attack as string) === 'recover' && head().min.y < 1.5);
+  run(sim, [p], 1);
+  check('TIDECALLER: and the jet never came', !b.hazards.some((h) => h.kind === 'jet') && (b.attack as string) !== 'recover');
+}
+{
+  // HIGH TIDE: the temple floods for good, and it no longer hides between pools: it swims through
+  // the flood in plain sight (it can be hit all the way), running down whoever is in its way.
+  const sw = BOSSES.tidecaller.swim!;
+  check('TIDECALLER: the temple floods for good from HIGH TIDE on (and not before)', sw.flood[0] === 0 && sw.flood[1] > 0 && sw.flood[2] > 0 && sw.glideFrom === 1);
+  const { sim, team } = fight(2, true, 7, 'tidecaller');
+  const b = sim.boss!;
   toStage(sim, 1);
-  let most = 0, tides = 0;
-  run(sim, team, 90, () => {
-    const busy = bossBodies(sim.boss!).filter((x) => x.hp > 0 && BOSSES.tidecaller.stageMoves.some((t) => x.attack in t) && x.attack !== 'bite').length;
-    most = Math.max(most, busy);
-    tides = Math.max(tides, sim.boss!.hazards.filter((h) => h.kind === 'tide').length);
-  }, true);
-  check('TIDECALLER: no more of them winding up at once than BossDef.pack.together allows (a bite\'s partner aside)', most <= pk.together, `${most}`);
-  check('TIDECALLER: one tide at a time', tides <= 1);
+  b.pool = 1; b.pos.x = sw.pools[1].x; b.pos.z = sw.pools[1].z; b.poolT = sw.stay; // (in a side pool, about to move)
+  let hidden = false, glided = false, path: { fx: number; fz: number; tx: number; tz: number; arc: boolean; dur: number; to: number; hit: number[] } | undefined;
+  const [inWay] = team;
+  run(sim, team, 0.1);
+  path = b.glide;
+  const halfway = path ? glideAt(path, 0.5) : { x: 0, z: 0 };
+  const e = run(sim, team, 6, () => {
+    if (b.hidden) hidden = true;
+    if (b.attack === 'glide') glided = true;
+    hold(inWay, halfway.x, halfway.z);
+  });
+  check('TIDECALLER: in HIGH TIDE it swims to the next pool in plain sight', glided && !hidden && !!path);
+  check('TIDECALLER: ...round the temple, to a side pool next to the one it left', !!path && path.arc && path.to !== 0 && path.to !== 1 && b.pool === path.to);
+  check('TIDECALLER: whoever is in its way is run down', hitsOn(e, inWay) === 1);
+}
+{
+  // MAELSTROM: it takes the middle pool and stays there, and a whirlpool round it drags everyone in
+  // for good (more gently than the whirl move did).
+  const sw = BOSSES.tidecaller.swim!;
+  const { sim, team: [p] } = fight(1, true, 7, 'tidecaller');
+  const b = sim.boss!;
+  b.pool = 3; b.pos.x = sw.pools[3].x; b.pos.z = sw.pools[3].z;
+  toStage(sim, 2);
+  p.pos = v3(8, 0.02, 8);
+  run(sim, [p], 20, () => { p.pos.x = 8; p.pos.z = 8; });
+  const whirl = b.hazards.find((h) => h.kind === 'whirl');
+  check('TIDECALLER: in MAELSTROM it swims to the middle pool and stays there', b.pool === 0 && b.attack !== 'glide' && Math.hypot(b.pos.x, b.pos.z) < 0.1);
+  check('TIDECALLER: a whirlpool round it for good, pulling you in', !!whirl && whirl.life > 1e5 && p.wind.x < 0 && p.wind.z < 0);
+  check('TIDECALLER: ...more gently than its whirl move', sw.pull < tmv.whirl.pull && Math.abs(Math.hypot(p.wind.x, p.wind.z) - sw.pull) < 0.01);
 }
 
 // ------------------------------------------------- the REARVIEW vs bosses
@@ -1130,7 +1122,7 @@ async function gauntlet(): Promise<void> {
   const m = host.match;
   check('the gauntlet starts with the FOUNDRY, every other boss to follow', m.boss?.id === 'foundry' && host.map.name === 'SLAB FOUNDRY' && m.boss.queue?.join() === BOSS_IDS.slice(1).join());
   step(MATCH.countdown + 0.5);
-  const beat = () => { for (const b of bossBodies(host.sim.boss!)) { b.hp = 0; b.attack = 'down'; b.attackT = 0; } step(BOSS_END_DELAY + 0.3); };
+  const beat = () => { const b = host.sim.boss!; b.hp = 0; b.attack = 'down'; b.attackT = 0; step(BOSS_END_DELAY + 0.3); };
   beat();
   check('beat it, and a pause before the next', m.phase === 'mapEnd');
   step(MATCH.mapEndDelay + 0.3);
@@ -1149,12 +1141,6 @@ async function gauntlet(): Promise<void> {
     step(MATCH.mapEndDelay + 0.3);
     check(`then ${BOSSES[id].name}`, m.boss?.id === id && host.sim.boss?.kind === id && host.map.name === BOSS_ARENAS[id].build(1).name);
     step(MATCH.countdown + 0.5);
-    if (BOSSES[id].pack) {
-      // A pack crosses the network whole: the guest sees each of them where the host has them.
-      const hb = bossBodies(host.sim.boss!), gb = guest.boss ? bossBodies(guest.boss) : [];
-      check(`the guest sees all of ${BOSSES[id].name}, each where the host has it`, gb.length === hb.length
-        && gb.every((x, i) => Math.hypot(x.pos.x - hb[i].pos.x, x.pos.z - hb[i].pos.z) < 0.5 && x.hp === hb[i].hp));
-    }
   }
   beat();
   check('beat them all and the gauntlet is won', m.phase === 'matchEnd' && m.boss?.won === true);
