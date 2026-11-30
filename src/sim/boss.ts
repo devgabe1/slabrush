@@ -952,6 +952,8 @@ function stepHazards(b: Boss, w: BossWorld): void {
       case 'tile':
       case 'squeeze':
       case 'charge': {
+        // The moment a platform goes live, lightning strikes it: a flash and thunder, so it is plain what happened.
+        if (h.kind === 'charge' && live && h.t - DT < h.warn) w.events.push({ t: 'boss', kind: 'strike', pos: v3(h.x, floor, h.z), radius: h.size });
         if (!live) break;
         const cfg = h.kind === 'tile' ? foundry(b.kind).tiles : h.kind === 'squeeze' ? foundry(b.kind).squeeze : storm(b.kind).charge;
         if (h.kind === 'squeeze') h.size = squeezeRadius(b.kind, h);

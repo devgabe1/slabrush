@@ -38,6 +38,13 @@ const basic = (color: number, opacity = 1) =>
 
 interface HazardView { root: THREE.Object3D; parts: THREE.Mesh[] }
 
+/** A charged platform: how high its storm cloud hangs (m above the floor), and how many lightning pieces it may draw at once. */
+const CHARGE_CLOUD = 12;
+const CHARGE_PIECES = 64;
+/** The storm cloud's puffs: where each sits (in platform half widths across, metres up) and how big it is. */
+const CLOUD_PUFFS = [[0, 0, 0, 1], [0.7, 0.3, 0.2, 0.7], [-0.6, -0.2, 0.4, 0.75], [0.1, 0.25, -0.7, 0.65], [-0.3, 0.6, -0.1, 0.6]] as const;
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+
 export class BossView {
   readonly group = new THREE.Group();
   /** What is drawn in the world rather than on the boss: floor marks and hazards. */
@@ -55,6 +62,8 @@ export class BossView {
   /** THE CARILLON's and the TIDECALLER's own crafted models (carillonModel.ts, tidecallerModel.ts). */
   private custom: CustomBossModel | null = null;
   private seed = 1;
+  /** Render-only randomness (the flicker of lightning): never the simulation's. */
+  private rand = (): number => (this.seed = (this.seed * 16807) % 2147483647) / 2147483647;
 
   constructor(kind: BossId) {
     this.kind = kind;
@@ -282,11 +291,8 @@ export class BossView {
           am.opacity = (0.3 + 0.5 * warnK) * (0.6 + 0.4 * pulse);
           break;
         }
-        case 'charge': // a platform crackling, then blazing with current
-          a.position.set(h.x, floor + 0.05, h.z);
-          a.scale.set(h.size * 2, 1, h.size * 2);
-          am.color.setHex(live ? 0xd8f4ff : 0x9ae8ff);
-          am.opacity = live ? 0.55 + 0.35 * Math.sin(time * 37 + h.id) : 0.12 + 0.35 * warnK * pulse;
+        case 'charge': // a storm cloud gathering over a platform, sparks crawling on it; then lightning striking it
+          this.drawCharge(v, h, floor, live, warnK, time, pulse);
           break;
         case 'gust': { // streaks of wind showing which way it blows
           a.position.set(0, floor + 2, 0);
@@ -419,6 +425,78 @@ export class BossView {
     }
   }
 
+  /**
+   * A charged platform. While it warns, a dark cloud gathers right over it and
+   * sparks crawl over the stone, more and more of them. Once it is live, bolts
+   * come down from the cloud onto it, flickering, arcs run across it and the
+   * cloud lights up: you can see from anywhere which platforms not to stand on.
+   */
+  private drawCharge(v: HazardView, h: Hazard, floor: number, live: boolean, warnK: number, time: number, pulse: number): void {
+    const [glow, ...rest] = v.parts;
+    const puffs = rest.slice(0, CLOUD_PUFFS.length), pieces = rest.slice(CLOUD_PUFFS.length);
+    const r = this.rand, top = floor + 0.12;
+    const gm = glow.material as THREE.MeshBasicMaterial;
+    glow.position.set(h.x, floor + 0.05, h.z);
+    glow.scale.set(h.size * 2, 1, h.size * 2);
+    gm.color.setHex(live ? 0xd8f4ff : 0x9ae8ff);
+    gm.opacity = live ? 0.45 + 0.35 * Math.sin(time * 37 + h.id) : 0.1 + 0.3 * warnK * pulse;
+    // The cloud: puffs gathering (growing, darkening) while it warns, lit from inside once it strikes.
+    const lit = live && r() < 0.35;
+    const grow = 0.5 + 0.5 * warnK;
+    puffs.forEach((m, i) => {
+      const [ox, oy, oz, size] = CLOUD_PUFFS[i];
+      const turn = time * 0.25 + h.id, c = Math.cos(turn), s = Math.sin(turn);
+      const px = (ox * c - oz * s) * h.size * grow, pz = (ox * s + oz * c) * h.size * grow;
+      m.position.set(h.x + px, floor + CHARGE_CLOUD + oy * 1.5, h.z + pz);
+      m.scale.set(h.size * 0.9 * size * grow, 1.3 * size * grow, h.size * 0.9 * size * grow);
+      m.rotation.y = turn * (i % 2 ? 1 : -1);
+      const pm = m.material as THREE.MeshBasicMaterial;
+      pm.color.setHex(lit ? 0xb8dcff : i % 2 ? 0x2e3546 : 0x232836);
+      pm.opacity = live ? 0.95 : 0.15 + 0.75 * warnK;
+    });
+
+    let used = 0;
+    // A jagged line from `a` to `b` in `n` pieces, each a thin box (lines are a pixel wide: lost at the game's low resolution).
+    const bolt = (a: THREE.Vector3, b: THREE.Vector3, n: number, jag: number, thick: number) => {
+      let prev = a.clone();
+      for (let i = 1; i <= n && used < pieces.length; i++) {
+        const p = a.clone().lerp(b, i / n);
+        if (i < n) { p.x += (r() - 0.5) * jag * 2; p.z += (r() - 0.5) * jag * 2; p.y += (r() - 0.5) * jag * 0.5; }
+        const m = pieces[used++], d = p.clone().sub(prev), len = d.length();
+        m.position.copy(prev).add(p).multiplyScalar(0.5);
+        m.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
+        m.scale.set(thick, thick, len);
+        m.visible = true;
+        prev = p;
+      }
+    };
+    const onTop = (edge = 0.85) => new THREE.Vector3(h.x + (r() - 0.5) * 2 * h.size * edge, top, h.z + (r() - 0.5) * 2 * h.size * edge);
+    const spark = (n: number) => {
+      for (let k = 0; k < n; k++) {
+        const a = onTop(), ang = r() * Math.PI * 2, len = 1 + r() * 2;
+        const b = new THREE.Vector3(a.x + Math.cos(ang) * len, top, a.z + Math.sin(ang) * len);
+        bolt(a, b, 4, 0.35, 0.07);
+      }
+    };
+    if (!live) {
+      // Crackling: a spark now and then at first, a fizz of them just before it goes live.
+      if (r() < 0.25 + 0.75 * warnK) spark(1 + Math.floor(warnK * 4));
+    } else {
+      // Bolts from the cloud down onto the stone (not every frame: lightning flickers), and current across it.
+      const strikes = r() < 0.75 ? 1 + Math.floor(r() * 3) : 0;
+      for (let k = 0; k < strikes; k++) {
+        const from = new THREE.Vector3(h.x + (r() - 0.5) * h.size, floor + CHARGE_CLOUD - 0.5, h.z + (r() - 0.5) * h.size);
+        const to = onTop();
+        bolt(from, to, 10, 1.1, 0.16);
+        // A fork splitting off partway down, dying out in the air.
+        const at = from.clone().lerp(to, 0.3 + 0.3 * r());
+        bolt(at, at.clone().add(new THREE.Vector3((r() - 0.5) * 6, -3 - r() * 3, (r() - 0.5) * 6)), 4, 0.6, 0.08);
+      }
+      spark(3);
+    }
+    for (let i = used; i < pieces.length; i++) pieces[i].visible = false;
+  }
+
   private makeHazard(h: Hazard): HazardView {
     const root = new THREE.Group();
     const parts: THREE.Mesh[] = [];
@@ -451,9 +529,16 @@ export class BossView {
       case 'feather': parts.push(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 1.1), basic(0xc8d8f0))); break;
       case 'bolt': parts.push(floorRing(0.7, 0x9ae8ff)); break;
       case 'charge': {
+        // The glow on the stone, the storm cloud over it, and the pieces its lightning is drawn with.
         const geo = new THREE.PlaneGeometry(1, 1);
         geo.rotateX(-Math.PI / 2);
         parts.push(new THREE.Mesh(geo, basic(0x9ae8ff, 0.3)));
+        for (let i = 0; i < CLOUD_PUFFS.length; i++) parts.push(new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), basic(0x262c3a, 0.5)));
+        for (let i = 0; i < CHARGE_PIECES; i++) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0xeef8ff, 0.95));
+          m.visible = false;
+          parts.push(m);
+        }
         break;
       }
       case 'gust': {
