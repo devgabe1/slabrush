@@ -109,8 +109,16 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
         if (Math.hypot(x - h.x, z - h.z) < (def.moves as TideMoves).whirl.churn + 1.5) return true;
         break;
       case 'bubbles':
-        if (Math.abs(x - h.x) <= h.size + 1 && Math.abs(z - h.z) <= h.size + 1) return true;
+      case 'tail': // (a pool with a tail rising out of it: it is about to slam down)
+        if (h.t < h.warn + 0.2 && Math.abs(x - h.x) <= h.size + 1 && Math.abs(z - h.z) <= h.size + 1) return true;
         break;
+      case 'jet': {
+        // In the jet's path, or near enough that it will swing onto it.
+        const sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), dx = x - h.x, dz = z - h.z;
+        const along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
+        if (y < (def.arena.floor + 2.2) && along > 0.5 && along < h.size + 1 && across < (def.moves as TideMoves).jet.width / 2 + 2) return true;
+        break;
+      }
       case 'lane': {
         // Within the dive's lane (a segment from (fx, fz) to (x, z)).
         const ax = h.fx ?? h.x, az = h.fz ?? h.z, dx = h.x - ax, dz = h.z - az, len2 = dx * dx + dz * dz || 1;
@@ -291,8 +299,9 @@ export function standOff(boss: Boss, p: Player, melee: boolean): Vec3 {
 
 /**
  * Dodging what is aimed at this bot in particular: a lightning mark following it (run
- * one steady way while it follows; once it locks, straight away from it) and feathers
- * flying at it (a sidestep across their line). Null: nothing to dodge.
+ * one steady way while it follows; once it locks, straight away from it), a jet of water
+ * after it (across it, the same way round) and feathers flying at it (a sidestep across
+ * their line). Null: nothing to dodge.
  */
 export function dodge(boss: Boss, p: Player, reaction: number, ground: (x: number, y: number, z: number) => boolean): Vec3 | null {
   const def = BOSSES[boss.kind];
@@ -313,6 +322,12 @@ export function dodge(boss: Boss, p: Player, reaction: number, ground: (x: numbe
     }
     // Locked: away from the mark.
     return tryWay(Math.atan2(p.pos.z - h.z, p.pos.x - h.x), h.size + 2.5);
+  }
+  for (const h of boss.hazards) {
+    // A jet of water after it: keep running across it, always the same way round (it turns too slowly to keep up).
+    if (h.kind !== 'jet' || h.target !== p.id || noticed(h, reaction) < 0) continue;
+    const sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), side = p.id % 2 ? 1 : -1;
+    return tryWay(Math.atan2(-sx * side, sz * side), 6);
   }
   for (const h of boss.hazards) {
     if (h.kind !== 'feather' || noticed(h, reaction) < 0) continue;

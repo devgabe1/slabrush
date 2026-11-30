@@ -92,6 +92,17 @@ export interface SnapBoss {
   t: BossAttack;
   u: number; // seconds into that attack
   hz?: SnapHazard[]; // what it has set loose (absent = nothing)
+  pk?: SnapBody[]; // a pack (the TIDECALLER): the others of it, each with its own body (absent = no pack)
+}
+
+/** BOSS rooms: one more of a pack (the first is the SnapBoss itself; they share its hazards). */
+export interface SnapBody {
+  x: number; y: number; z: number; // where it is
+  a: number; // yaw
+  h: number; // hit points left
+  m: number; // hit points at the start
+  t: BossAttack;
+  u: number; // seconds into that attack
 }
 
 /** BOSS rooms: one hazard (see Hazard in sim/boss.ts). Clients draw it from these; it hurts only on the host. */

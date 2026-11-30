@@ -130,6 +130,8 @@ export class GameRenderer {
 
   /** BOSS rooms: the boss, drawn (null when there is none). */
   private bossView: BossView | null = null;
+  /** A pack's others (the TIDECALLER's serpents after the first): a view each. */
+  private packViews: BossView[] = [];
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -369,6 +371,8 @@ export class GameRenderer {
   }
 
   private dropBoss(): void {
+    for (const v of this.packViews) { this.scene.remove(v.group, v.world); v.dispose(); }
+    this.packViews = [];
     if (!this.bossView) return;
     this.scene.remove(this.bossView.group, this.bossView.world);
     this.bossView.dispose();
@@ -392,6 +396,22 @@ export class GameRenderer {
       if (d < best) { best = d; look = p.pos; }
     }
     this.bossView.update(b, this.time, dt, look);
+    // A pack: each of the others, its body only (their hazards are the first one's, drawn above).
+    const pack = b.pack ?? [];
+    while (this.packViews.length < pack.length) {
+      const v = new BossView(b.kind);
+      this.packViews.push(v);
+      this.scene.add(v.group, v.world);
+    }
+    pack.forEach((x, i) => {
+      let near: Vec3 | undefined, nd = Infinity;
+      for (const p of sim.players) {
+        if (!p.alive || p.downT > 0) continue;
+        const d = Math.hypot(p.pos.x - x.pos.x, p.pos.z - x.pos.z);
+        if (d < nd) { nd = d; near = p.pos; }
+      }
+      this.packViews[i].update(x, this.time, dt, near, false);
+    });
   }
 
   /** Put this player's weapons (and arms) in the first-person hands. */
