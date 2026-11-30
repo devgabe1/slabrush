@@ -37,11 +37,11 @@ export const MUSIC = {
 };
 
 /**
- * A boss's theme song. Its identity (tuning, key, mode, tempo, meter, riffs,
- * chord progressions and the main melody) is fixed, written from `motif`, so
- * the theme is recognised fight after fight. Its arrangement (the order of
- * sections, the solos, how a returning section varies) is drawn fresh each time
- * it plays, so it is never the same loop twice. See Composer's `theme`.
+ * A boss's theme song. Each boss's theme is written by its own writer
+ * (src/audio/bossThemes.ts: its riffs, drums, form and sound); these are the
+ * settings it is written in. `motif` seeds the parts that make the theme
+ * recognisable (riffs, progressions, melody), the same every fight; the
+ * arrangement comes from each song's own seed.
  */
 export interface BossTheme {
   /** The song's name, shown in the jukebox (translated where shown). */
@@ -56,22 +56,16 @@ export interface BossTheme {
   bpm: number;
   /** Sixteenths per bar: 16 is 4/4, 14 is 7/8, 12 is 3/4. */
   steps: 16 | 14 | 12;
-  /** How much of the main riff is chugging rather than rests and held chords, 0..1 (battle songs: 0.55). */
-  riff: number;
-  /** Verses at half time: the drums drag behind a crushing riff (doom). */
-  halfTime?: boolean;
-  /** A clean guitar doubles the main melody, and tolls the root through the build: bells. */
-  chime?: boolean;
 }
 
 /** Every boss has its own theme, played through its fight (and in the gauntlet, through its round). */
 export const BOSS_THEMES: Record<BossId, BossTheme> = {
-  // A seven-string grinding in phrygian, slow and nearly all chugs: the forge's hammer.
-  foundry: { title: 'THE MOLTEN HAMMER', motif: 0x5ab0f0, root: 35, mode: 'phrygian', bpm: 108, steps: 16, riff: 0.8 },
-  // Fast, in 7/8, harmonic minor: the gale never settles on the beat.
-  stormwing: { title: 'EYE OF THE GALE', motif: 0x57e4a1, root: 38, mode: 'harmonic', bpm: 150, steps: 14, riff: 0.6 },
-  // The clock tower: phrygian dominant, with bells over the chords.
-  carillon: { title: 'THE THIRTEENTH HOUR', motif: 0xca1170, root: 36, mode: 'phrygianDominant', bpm: 126, steps: 16, riff: 0.65, chime: true },
-  // The deep: a slow 3/4 swell, half-time drums under a crushing riff.
-  tidecaller: { title: 'UNDERTOW', motif: 0x71dec0, root: 37, mode: 'aeolian', bpm: 112, steps: 12, riff: 0.5, halfTime: true },
+  // Industrial, in a seven-string B and phrygian: hammer blows, an anvil, silence between the hits.
+  foundry: { title: 'THE MOLTEN HAMMER', motif: 0x5ab0f0, root: 35, mode: 'phrygian', bpm: 100, steps: 16 },
+  // Fast, in 7/8 and harmonic minor: tremolo picking over blast beats, and the wind.
+  stormwing: { title: 'EYE OF THE GALE', motif: 0x57e4a1, root: 38, mode: 'harmonic', bpm: 150, steps: 14 },
+  // A 3/4 dance of the dead in phrygian dominant: a ticking clock, ringing bells, thirteen tolls.
+  carillon: { title: 'THE THIRTEENTH HOUR', motif: 0xca1170, root: 36, mode: 'phrygianDominant', bpm: 138, steps: 12 },
+  // Doom: slow chords swelling like the sea, waves, a siren's call.
+  tidecaller: { title: 'UNDERTOW', motif: 0x71dec0, root: 37, mode: 'aeolian', bpm: 70, steps: 16 },
 };

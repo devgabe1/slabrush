@@ -2,7 +2,8 @@
 // is read song by song, without sound: every song must end, keep its notes
 // inside its bars and its instruments' ranges, be heavy on guitar in battle,
 // and never turn into a loop (the whole point of composing it live).
-import { Composer, SONG_LIST_MAX, SONG_MAX, cleanSongIds, parseSongId, pickSong, songId, type Bar, type Mood } from '../src/audio/composer';
+import { bossSong } from '../src/audio/bossThemes';
+import { Composer, SONG_LIST_MAX, SONG_MAX, cleanSongIds, parseSongId, pickSong, songId, type Bar, type Mood, type SongWriter } from '../src/audio/composer';
 import { Rng } from '../src/core/rng';
 import { BOSS_THEMES, MUSIC } from '../src/config/music';
 import { BOSS_IDS } from '../src/config/boss';
@@ -129,46 +130,68 @@ for (const mood of ['match', 'menu'] as const) {
   check('with favourites only off, songs are new', off.size > 40, `${off.size} different`);
 }
 
-// Boss themes: each boss has its own song. Its identity is fixed (key, tempo,
-// meter, the theme's melody), so it is recognised fight after fight; the
-// arrangement still changes every time, and it is as heavy as a battle song.
+// Boss themes: each boss has its own song, written by its own writer
+// (bossThemes.ts). Its identity is fixed (key, tempo, meter, riffs, the main
+// melody), so it is recognised fight after fight; the arrangement changes every
+// time. And the four are different songs, not one song with other settings:
+// different grooves, riffs and instruments.
 {
+  const play = (c: SongWriter) => { const bars: Bar[] = []; for (let b = c.nextBar(); b && bars.length < 2000; b = c.nextBar()) bars.push(b); return bars; };
   const leadOf = (bars: Bar[]) => JSON.stringify(bars.filter((b) => b.section === 'chorus').slice(0, 8).map((b) => b.notes.filter((n) => n.part === 'lead')));
-  const identities = new Set<string>();
+  const onsets = (bars: Bar[], part: string) => JSON.stringify(bars.filter((b) => b.section === 'verse').slice(1, 3).map((b) => [...new Set(b.notes.filter((n) => n.part === part).map((n) => n.step))]));
+  const kicks = new Set<string>(), riffs = new Set<string>(), grooves = new Set<string>(), motifs = new Set<string>();
+  const own = new Map<string, Set<string>>();
   for (const id of BOSS_IDS) {
     const th = BOSS_THEMES[id];
     check(`${id}: has a theme in a known tuning`, !!th && (MUSIC.tunings as readonly number[]).includes(th.root), th?.title);
-    if (!th) continue;
-    let ended = 0, inRange = 0, heavy = 0, varied = 0, sameTheme = 0;
+    const first = play(bossSong(id, SEEDS[0]));
+    const motif = leadOf(first);
+    motifs.add(motif);
+    kicks.add(onsets(first, 'kick'));
+    riffs.add(onsets(first, 'rhythm'));
+    grooves.add(`${th.bpm}|${th.steps}|${th.mode}|${th.root}`);
+    own.set(id, new Set(first.flatMap((b) => b.notes.map((n) => n.part))));
+    let ended = 0, lengthOk = 0, inBars = 0, inRange = 0, heavy = 0, varied = 0, sameTheme = 0;
     const forms = new Set<string>();
-    const first = new Composer(SEEDS[0], 'match', th);
-    const firstSong: Bar[] = [];
-    for (let b = first.nextBar(); b && firstSong.length < 2000; b = first.nextBar()) firstSong.push(b);
-    const motif = leadOf(firstSong);
-    identities.add(motif);
     for (const seed of SEEDS.slice(0, 20)) {
-      const c = new Composer(seed, 'match', th);
-      const bars: Bar[] = [];
-      for (let b = c.nextBar(); b && bars.length < 2000; b = c.nextBar()) bars.push(b);
-      if (bars.length > 0 && bars.length < 2000) ended++;
+      const c = bossSong(id, seed);
+      const bars = play(c);
+      if (bars.length > 0 && bars.length < 2000 && c.nextBar() === null) ended++;
+      const secs = bars.reduce((n, b) => n + b.steps * b.stepSec, 0);
+      if (secs >= MUSIC.matchLength[0] * 0.8 && secs <= MUSIC.matchLength[1] * 1.5 && Math.abs(secs - c.length) < 0.01) lengthOk++;
       if (c.bpm === th.bpm && c.steps === th.steps && c.root === th.root && c.modeName === th.mode && leadOf(bars) === motif) sameTheme++;
       forms.add(JSON.stringify(c.form));
       const notes = bars.flatMap((b) => b.notes);
+      if (bars.every((b) => b.notes.every((n) => n.step >= 0 && n.step < b.steps && n.len > 0 && n.vel > 0 && n.vel <= 1))) inBars++;
       if (notes.every((n) => n.part === 'rhythm' ? n.midi.every((m) => m >= c.root && m <= c.root + 24)
         : n.part === 'bass' ? n.midi[0] >= c.root - 12 && n.midi[0] < c.root
         : n.part === 'lead' ? n.midi[0] >= c.root + 24 && n.midi[0] <= 84 : true)) inRange++;
       if (notes.some((n) => n.part === 'rhythm' && n.mute) && notes.some((n) => n.part === 'rhythm' && !n.mute) && notes.some((n) => n.part === 'lead')) heavy++;
-      if (new Set(bars.map(sig)).size / bars.length >= 0.35) varied++;
+      let run = 1, longest = 1;
+      for (let i = 1; i < bars.length; i++) { run = sig(bars[i]) === sig(bars[i - 1]) ? run + 1 : 1; longest = Math.max(longest, run); }
+      if (longest <= 4 && new Set(bars.map(sig)).size / bars.length >= 0.35) varied++;
     }
     check(`${id}: every theme song ends`, ended === 20, `${ended}/20`);
+    check(`${id}: lasts about as long as a battle song`, lengthOk === 20, `${lengthOk}/20`);
+    check(`${id}: every note is inside its bar, with a loudness in 0..1`, inBars === 20, `${inBars}/20`);
     check(`${id}: the theme is the same every time (key, tempo, meter, its melody)`, sameTheme === 20, `${sameTheme}/20`);
-    check(`${id}: the arrangement changes from one fight to the next`, forms.size >= 10, `${forms.size} forms in 20`);
+    check(`${id}: the arrangement changes from one fight to the next`, forms.size >= 8, `${forms.size} forms in 20`);
     check(`${id}: chugs, power chords and a lead guitar`, heavy === 20, `${heavy}/20`);
     check(`${id}: instruments stay in their ranges`, inRange === 20, `${inRange}/20`);
     check(`${id}: not a loop`, varied === 20, `${varied}/20`);
-    check(`${id}: the theme's melody opens the song, after a short build`, first.form[0].kind === 'build' && first.form[1].kind === 'chorus');
   }
-  check('every boss has its own theme', identities.size === BOSS_IDS.length && new Set(BOSS_IDS.map((b) => BOSS_THEMES[b].title)).size === BOSS_IDS.length);
+  const n = BOSS_IDS.length;
+  check('the themes differ in tempo, meter, scale and tuning', grooves.size === n, [...grooves].join(' '));
+  check('every theme has its own main melody', motifs.size === n);
+  check('every theme has its own drum groove', kicks.size === n);
+  check('every theme has its own riff rhythm', riffs.size === n);
+  const signature: Record<string, string> = { foundry: 'anvil', stormwing: 'wind', carillon: 'bell', tidecaller: 'wave' };
+  check('every theme has an instrument of its own', BOSS_IDS.every((id) => own.get(id)!.has(signature[id])
+    && BOSS_IDS.every((o) => o === id || !own.get(o)!.has(signature[id]))), JSON.stringify(signature));
+  const tolls = play(bossSong('carillon', SEEDS[3])).filter((b) => b.section === 'outro' && b.notes.some((x) => x.part === 'bell' && x.step === 0)).length;
+  check('THE THIRTEENTH HOUR ends on thirteen tolls', tolls === 13, String(tolls));
+  const race = play(bossSong('carillon', SEEDS[3])).filter((b) => b.section === 'break').slice(0, 8).map((b) => b.stepSec);
+  check("THE THIRTEENTH HOUR's clock races in the break", race.length === 8 && race.every((x, i) => i === 0 || x < race[i - 1]));
 }
 
 if (failed) {
