@@ -18,9 +18,14 @@ import { MUSIC } from '../config/music';
 // accent groupings (3+3+2...) and odd meters (7/8), a soaring lead, clean
 // arpeggios and synth pads in the quiet parts. All of it is written here from
 // scale rules; no existing melody is used.
+//
+// The bosses' theme songs are written apart, in bossThemes.ts: each has its own
+// riffs, drums and form, not this composer's with other settings.
 
 export type Mood = 'menu' | 'match';
-export type Part = 'kick' | 'snare' | 'hat' | 'crash' | 'tom' | 'bass' | 'rhythm' | 'lead' | 'clean' | 'pad';
+export type Part = 'kick' | 'snare' | 'hat' | 'crash' | 'tom' | 'bass' | 'rhythm' | 'lead' | 'clean' | 'pad'
+  // Only the boss themes (bossThemes.ts) use these: each boss's own sound.
+  | 'anvil' | 'bell' | 'tick' | 'wind' | 'wave';
 export type SectionKind = 'intro' | 'build' | 'verse' | 'chorus' | 'break' | 'solo' | 'ambient' | 'outro';
 
 export interface MusicNote {
@@ -50,13 +55,13 @@ export interface Bar {
   notes: MusicNote[];
 }
 
-interface Section { kind: SectionKind; bars: number; intensity: number }
+export interface Section { kind: SectionKind; bars: number; intensity: number }
 /** One step of a riff: a muted chug, a ringing power chord, a rest, or holding the last chord. */
 interface RiffStep { kind: 'chug' | 'chord' | 'rest' | 'hold'; deg: number }
 interface MelodyNote { step: number; len: number; off: number; bend: number }
 
 /** Scales a song may be in, as semitones from the root. All dark: minor modes. */
-const MODES: Record<string, readonly number[]> = {
+export const MODES: Record<string, readonly number[]> = {
   aeolian: [0, 2, 3, 5, 7, 8, 10],
   phrygian: [0, 1, 3, 5, 7, 8, 10],
   dorian: [0, 2, 3, 5, 7, 9, 10],
@@ -64,7 +69,20 @@ const MODES: Record<string, readonly number[]> = {
   phrygianDominant: [0, 1, 4, 5, 7, 8, 10],
 };
 
-export class Composer {
+/** What the synth plays: a song that hands out its bars one at a time (Composer, or a boss's theme). */
+export interface SongWriter {
+  readonly mood: Mood;
+  readonly bpm: number;
+  readonly steps: number;
+  readonly root: number;
+  readonly modeName: string;
+  readonly form: readonly Section[];
+  /** Seconds the whole song lasts. */
+  readonly length: number;
+  nextBar(): Bar | null;
+}
+
+export class Composer implements SongWriter {
   readonly mood: Mood;
   readonly bpm: number;
   readonly steps: number;
