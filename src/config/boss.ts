@@ -140,16 +140,17 @@ export interface TideMoves {
   tail: { windup: number; warn: number; splash: number; start: number; speed: number; width: number; height: number; damage: number; push: number };
   /**
    * It rears back and its throat sac swells, glowing (the whole `windup`), then sprays a jet of water
-   * from its mouth down onto its target, wherever they stand (high ground too: no corner is out of
-   * its reach, `reach` m; never nearer than `near` m), `width` m wide, splashing on `splash` m past them;
-   * its head follows the jet, and it reaches out or draws in after them at `draw` m/s. The
-   * jet follows its target: quickly (`aim` rad/s) for `warn` s, then at only `turn` rad/s while it
-   * blasts for `live` s (keep running across it). Hurts every `tick` s. Put `crack` damage into the
-   * swelling sac first and the jet never comes: it chokes, and its head crashes to the floor for
+   * from its mouth down onto its target, its head following the jet. Where the jet comes down splashes
+   * `radius` m round (hurting every `tick` s), anywhere from `near` m out (right at its pool's edge: not
+   * safe up close) to `reach` m (high ground too: not safe far off). It is marked where its target
+   * stood for `warn` s before it comes, then chases them over the ground at `chase` m/s for the `live`
+   * s it blasts: slower than anyone runs, at any distance (a turn rate would sweep faster the further
+   * out you are, too fast to outrun far off). Move when the mark appears and it never touches you. Put `crack` damage into
+   * the swelling sac first and the jet never comes: it chokes, and its head crashes to the floor for
    * `stun` s (hit it there).
    */
-  jet: { windup: number; warn: number; live: number; reach: number; near: number; draw: number; splash: number; width: number;
-    aim: number; turn: number; damage: number; tick: number; crack: number; stun: number };
+  jet: { windup: number; warn: number; live: number; reach: number; near: number; chase: number; radius: number;
+    damage: number; tick: number; crack: number; stun: number };
 }
 
 export interface BossMoves extends Partial<FoundryMoves>, Partial<StormMoves>, Partial<CarillonMoves>, Partial<TideMoves> {}
@@ -409,7 +410,7 @@ export const BOSSES: Record<BossId, BossDef> = {
       tide: { windup: 1, warn: 2, rise: 1.6, hold: 4.5, fall: 2, levels: [0.9, 1.1, 2.3], damage: 9, tick: 0.5 },
       whirl: { windup: 0.9, warn: 1.2, live: 6, pull: 7, radius: 15, churn: 3.5, damage: 12, tick: 0.5 },
       tail: { windup: 0.9, warn: 1.1, splash: 30, start: 3, speed: 8, width: 1.1, height: 0.5, damage: 22, push: 7 },
-      jet: { windup: 1.9, warn: 0.5, live: 3.2, reach: 30, near: 5, draw: 9, splash: 3, width: 2, aim: 2.5, turn: 0.45, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
+      jet: { windup: 1.9, warn: 0.8, live: 3.2, reach: 30, near: 3, chase: 4.5, radius: 2.2, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
     },
   },
 };

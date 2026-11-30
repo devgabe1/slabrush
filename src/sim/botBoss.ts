@@ -115,10 +115,9 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
         if (h.t < h.warn + 0.2 && Math.hypot(x - h.x, z - h.z) <= h.size + 1.2) return true;
         break;
       case 'jet': {
-        // Where the jet comes down (high ground too) and splashes on, or near enough that it will swing onto it.
-        const jt = (def.moves as TideMoves).jet, sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), dx = x - h.x, dz = z - h.z;
-        const along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
-        if (along > h.size - 4 && along < h.size + jt.splash + 1 && across < jt.width / 2 + 2) return true;
+        // Where the jet comes down (high ground too), and a margin round it: it chases after its target.
+        const jt = (def.moves as TideMoves).jet;
+        if (Math.abs(y - h.y) < 2.6 && Math.hypot(x - (h.fx ?? h.x), z - (h.fz ?? h.z)) < jt.radius + 2) return true;
         break;
       }
       case 'lane': {
@@ -326,10 +325,12 @@ export function dodge(boss: Boss, p: Player, reaction: number, ground: (x: numbe
     return tryWay(Math.atan2(p.pos.z - h.z, p.pos.x - h.x), h.size + 2.5);
   }
   for (const h of boss.hazards) {
-    // A jet of water after it: keep running across it, always the same way round (it turns too slowly to keep up).
+    // A jet of water chasing it: keep running, away from where it comes down (it is slower than a run).
     if (h.kind !== 'jet' || h.target !== p.id || noticed(h, reaction) < 0) continue;
-    const sx = Math.sin(h.axis ?? 0), sz = Math.cos(h.axis ?? 0), side = p.id % 2 ? 1 : -1;
-    return tryWay(Math.atan2(-sx * side, sz * side), 6);
+    const lx = h.fx ?? h.x, lz = h.fz ?? h.z, d = Math.hypot(p.pos.x - lx, p.pos.z - lz);
+    if (d > 6) continue;
+    const side = p.id % 2 ? 0.5 : -0.5; // (a little to one side, so it does not run into a wall straight away)
+    return tryWay(Math.atan2(p.pos.z - lz, p.pos.x - lx) + side, 6);
   }
   // The serpent swimming at it through the flood: off its path, to the side.
   if (boss.attack === 'glide' && boss.glide) {

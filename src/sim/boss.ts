@@ -65,8 +65,8 @@ export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'til
 //   whirl    - a whirlpool round (x, z) dragging everyone in
 //   bubbles  - where a swimmer is about to come up (at `warn`)
 //   tail     - its tail rising out of its pool at (x, z), `size` across where it lands; it slams down at `warn`
-//   jet      - a jet of water from its pool at (x, z) towards `axis` (an angle from +z towards +x), after player `target`:
-//              it comes down `size` m out, on ground `y` m high (jetStream), and splashes on a little past that
+//   jet      - a jet of water from its pool at (x, z), after player `target`: it comes down at (fx, fz), on ground `y`
+//              m high (`axis` and `size`: which way and how far that is from the pool)
 
 export interface Hazard {
   id: number;
@@ -442,13 +442,10 @@ const standing = (p: Player) => p.alive && p.downT <= 0;
 /** A hazard's life that never runs out (a last stage's tornado or whirlpool). */
 const FOREVER = 1e6;
 
-/**
- * How high a jet of water is, `along` m out from its pool: falling in a straight line from its mouth
- * to where it comes down (`size` m out, on ground `y` m high), then running along that ground.
- */
-export function jetStream(b: Pick<Boss, 'pos' | 'yaw' | 'kind'>, h: Pick<Hazard, 'size' | 'y'>, along: number): number {
-  const mouth = b.pos.y + 5.6, land = h.y + 0.5;
-  return along >= h.size ? land : mouth + (land - mouth) * Math.max(0, along) / Math.max(1, h.size);
+/** Where a jet may come down: towards (x, z) from its pool, but no nearer than `near` m and no further than `reach` m. */
+function jetSpot(h: Pick<Hazard, 'x' | 'z'>, jt: TideMoves['jet'], x: number, z: number): { x: number; z: number } {
+  const dx = x - h.x, dz = z - h.z, d = Math.hypot(dx, dz) || 1, k = Math.max(jt.near, Math.min(jt.reach, d)) / d;
+  return { x: h.x + dx * k, z: h.z + dz * k };
 }
 
 /** One tick of the boss (host only): move, turn, make or carry on with a move, and step what it has set loose. */
@@ -512,8 +509,10 @@ export function bossStep(b: Boss, w: BossWorld): void {
     if (b.attackT >= windupOf(b.kind, b.attack)) letGo(b, b.attack as BossMove, w); // (the swimmer's own states are handled in swim)
     return;
   }
-  // (Not while its jet is still going: its head is busy with that.)
-  if (target && !jet && (b.cooldown -= DT) <= 0) {
+  // Not while its jet is still going (its head is busy with that), nor while it holds the tide in: then
+  // the high ground is the way out, and on an altar there would be no room to dodge anything else.
+  const tideIn = def.moves.tide && b.hazards.some((h) => h.kind === 'tide' && h.t < h.warn + tide(b.kind).tide.rise + tide(b.kind).tide.hold);
+  if (target && !jet && !tideIn && (b.cooldown -= DT) <= 0) {
     const move = pickMove(b, w.rng, best);
     b.attack = move;
     b.attackT = 0;
@@ -1041,12 +1040,13 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
       break;
     }
     case 'jet': {
-      // From its mouth, along the floor, at whoever it was facing.
+      // From its mouth, coming down in front of whoever it was facing (it aims onto them while it warns).
       const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === b.target && standing(q));
-      const axis = p ? Math.atan2(p.pos.x - b.pos.x, p.pos.z - b.pos.z) : b.yaw + Math.PI;
-      const land = p ? Math.max(jt.near, Math.min(jt.reach, Math.hypot(p.pos.x - b.pos.x, p.pos.z - b.pos.z))) : 10;
-      const lx = b.pos.x + Math.sin(axis) * land, lz = b.pos.z + Math.cos(axis) * land;
-      add(b, { kind: 'jet', x: b.pos.x, y: w.ground(lx, lz), z: b.pos.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live, size: land, tick: 0 });
+      const f = -Math.sin(b.yaw), g = -Math.cos(b.yaw); // (where it faces)
+      const at = jetSpot(b.pos, jt, p ? p.pos.x : b.pos.x + f * 8, p ? p.pos.z : b.pos.z + g * 8);
+      const axis = Math.atan2(at.x - b.pos.x, at.z - b.pos.z);
+      add(b, { kind: 'jet', x: b.pos.x, y: w.ground(at.x, at.z), z: b.pos.z, fx: at.x, fz: at.z, axis, target: p?.id ?? -1, warn: jt.warn, life: jt.live,
+        size: Math.hypot(at.x - b.pos.x, at.z - b.pos.z), tick: jt.tick }); // (its first splash a tick after it comes)
       b.yaw = axis + Math.PI; // (its head along the jet from the first moment)
       break;
     }
@@ -1295,28 +1295,28 @@ function stepHazards(b: Boss, w: BossWorld): void {
         break;
       }
       case 'jet': {
-        // It follows its target: fast while it aims, slowly once it blasts (outrun it sideways).
+        // Where it comes down chases its target over the ground, slower than anyone runs (the same speed
+        // near or far: move when the mark appears and it cannot catch you).
         const jt = tide(b.kind).jet, p = w.players.find((q) => q.id === h.target);
         if (b.hidden || b.attack === 'glide' || b.attack === 'recover' || b.attack === 'down') { done = true; break; } // (it dived, swam off, or was knocked down)
         if (p && standing(p)) {
-          // It turns after them (slowly once it blasts), and reaches out or draws in to where they are, up on high ground or not.
-          const want = Math.atan2(p.pos.x - h.x, p.pos.z - h.z), turn = (live ? jt.turn : jt.aim) * DT;
-          h.axis! += Math.max(-turn, Math.min(turn, angleTo(h.axis!, want)));
-          const far = Math.max(jt.near, Math.min(jt.reach, Math.hypot(p.pos.x - h.x, p.pos.z - h.z)));
-          h.size += Math.max(-jt.draw * DT, Math.min(jt.draw * DT, far - h.size));
+          const want = jetSpot(h, jt, p.pos.x, p.pos.z), dx = want.x - h.fx!, dz = want.z - h.fz!, d = Math.hypot(dx, dz);
+          const step = Math.min(d, jt.chase * DT);
+          if (d > 1e-6) { h.fx! += (dx / d) * step; h.fz! += (dz / d) * step; }
+          const at = jetSpot(h, jt, h.fx!, h.fz!);
+          h.fx = at.x; h.fz = at.z;
         }
-        h.y = w.ground(h.x + Math.sin(h.axis!) * h.size, h.z + Math.cos(h.axis!) * h.size);
+        h.axis = Math.atan2(h.fx! - h.x, h.fz! - h.z);
+        h.size = Math.hypot(h.fx! - h.x, h.fz! - h.z);
+        h.y = w.ground(h.fx!, h.fz!);
         if (!live || (h.tick! -= DT) > 0) break;
         h.tick = jt.tick;
-        const sx = Math.sin(h.axis!), sz = Math.cos(h.axis!);
+        // The splash where it comes down (on the ground there, terrace or altar or floor; the stream overhead hurts nobody).
         for (const q of w.players) {
-          if (!standing(q)) continue;
-          const dx = q.pos.x - h.x, dz = q.pos.z - h.z, along = dx * sx + dz * sz, across = Math.abs(dx * sz - dz * sx);
-          if (along < 1.5 || along > h.size + jt.splash || across > jt.width / 2 + 0.35) continue;
-          // In the stream (falling from its mouth to where it lands), or in the splash past it.
-          const at = jetStream(b, h, along);
-          if (q.pos.y > at + 0.6 || q.pos.y + PLAYER.height < at - 0.6) continue;
-          w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3(sx * 4, 1, sz * 4));
+          if (!standing(q) || q.pos.y > h.y + 2.4 || q.pos.y < h.y - 0.6) continue;
+          const dx = q.pos.x - h.fx!, dz = q.pos.z - h.fz!, d = Math.hypot(dx, dz) || 1;
+          if (d > jt.radius + 0.35) continue;
+          w.hurt(q, jt.damage, v3(q.pos.x, q.pos.y + 0.8, q.pos.z), v3((dx / d) * 4, 1, (dz / d) * 4));
         }
         break;
       }
