@@ -100,10 +100,15 @@ export interface CarillonMoves {
   hands: { windup: number; warn: number; live: number; inner: number; outer: number; hourOuter: number; width: number;
     low: { y0: number; y1: number; speed: number }; high: { y0: number; y1: number; speed: number }; damage: number; faster: number[] };
   /**
-   * Quiet circles light up on the floor (`radius` m), one within `reach` m of every player (never under
-   * them: they must move) and `circles` more at least; then the bell tolls, and hurts everyone not standing in one.
+   * The bell strikes the hour: `strikes[stage]` times, `every` seconds apart. Each strike sends a ring
+   * of sound rolling out over the floor from the tower (`speed` m/s, `height` m high, `width` m thick),
+   * with a gap `opening` radians wide where the clock's hour points. Jump it, or stand in the gap:
+   * either works from anywhere, so it never asks you to be somewhere another move keeps you from.
+   * (It replaced a toll that spared only those standing in marked circles: pinned in place, too often
+   * the circles lay where the hands, the pendulum or the cogs were.)
    */
-  toll: { windup: number; warn: number; circles: number; more: number; radius: number; reach: number; damage: number; push: number };
+  toll: { windup: number; warn: number; strikes: number[]; every: number; speed: number; width: number; height: number;
+    opening: number; damage: number; push: number };
   /** A giant pendulum blade swings back and forth across a lane of the plaza (`period` s a swing, `swing` m each way). */
   pendulum: { windup: number; warn: number; live: number; period: number; swing: number; length: number; width: number; damage: number; push: number };
   /** Cog wheels roll out from the tower along marked lines, at `speed` m/s: too tall to jump, sidestep them. */
@@ -282,7 +287,7 @@ export const BOSSES: Record<BossId, BossDef> = {
   /**
    * THE CARILLON: a clockwork bell tower that walked, in the middle of a town square (CLOCKWORK SQUARE).
    *   TICK     - its clock hands sweep the square (jump the low one, crouch under the high one); cogs roll out
-   *   TOCK     - the bell tolls (stand in a quiet circle); a pendulum swings; the hub of its clock face opens
+   *   TOCK     - the bell strikes the hour (rings of sound to jump, or meet at their gap); a pendulum swings; the hub of its clock face opens
    *   MIDNIGHT - all of it, faster; its bell chamber opens and the bell itself can be hit
    */
   carillon: {
@@ -318,7 +323,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     moves: {
       hands: { windup: 0.9, warn: 1.3, live: 8, inner: 3.9, outer: 21, hourOuter: 13, width: 1,
         low: { y0: 0, y1: 0.85, speed: 0.8 }, high: { y0: 1.2, y1: 2.1, speed: 0.8 }, damage: 25, faster: [1, 1.15, 1.35] },
-      toll: { windup: 1, warn: 2.4, circles: 2, more: 1, radius: 2.6, reach: 9, damage: 50, push: 6 },
+      toll: { windup: 1, warn: 1.2, strikes: [3, 3, 4], every: 1.1, speed: 8, width: 1.1, height: 0.5, opening: 0.9, damage: 20, push: 6 },
       pendulum: { windup: 0.8, warn: 1.3, live: 7, period: 2.6, swing: 18, length: 7, width: 1.6, damage: 40, push: 12 },
       cogs: { windup: 0.8, warn: 1.1, speed: 10, radius: 1.5, damage: 30, count: 3, more: 1 },
     },

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { BOSSES, type BossId } from '../config/boss';
-import { cogAt, fromBossFrame, handAngles, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
+import { cogAt, fromBossFrame, ringOf, handAngles, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
 import { buildStormwing, drawArcs, type StormwingModel } from './stormwingModel';
 import { buildCarillon, type CustomBossModel } from './carillonModel';
 import { buildTidecaller } from './tidecallerModel';
@@ -27,8 +27,11 @@ function floorRing(inner: number, color: number): THREE.Mesh {
 }
 
 /** An open-ended wall round a circle, radius 1 and height 1 (scale it). */
-function wallRing(color: number, opacity: number): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(1, 1, 1, 64, 1, true);
+/** A wall round a circle, 1 m across and high. `gap`: an opening `gap[1]` radians wide, centred on the angle `gap[0]` (from +z towards +x). */
+function wallRing(color: number, opacity: number, gap?: [number, number]): THREE.Mesh {
+  const geo = gap
+    ? new THREE.CylinderGeometry(1, 1, 1, 64, 1, true, gap[0] + gap[1] / 2, Math.PI * 2 - gap[1])
+    : new THREE.CylinderGeometry(1, 1, 1, 64, 1, true);
   geo.translate(0, 0.5, 0);
   return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }));
 }
@@ -237,9 +240,25 @@ export class BossView {
       switch (h.kind) {
         case 'ring': // a low glowing wall rolling outwards (the next in a train of them hidden until it goes)
           a.position.set(h.x, floor, h.z);
-          a.scale.set(h.size, def.moves.slam!.ring.height, h.size);
+          a.scale.set(h.size, ringOf(b.kind).height, h.size);
           a.visible = live;
           am.opacity = 0.85 * (1 - Math.min(1, (h.t - h.warn) / 5));
+          if (c) {
+            // THE CARILLON's: the hour it leaves open, lit on the floor ahead of the ring only (so the
+            // strokes' gaps never pile up): faint just before the stroke, brighter as it rolls out.
+            const far = half * Math.SQRT2, from = Math.max(h.size, ringOf(b.kind).start);
+            c.position.set(h.x, floor + 0.06, h.z);
+            c.visible = h.t >= h.warn - 0.8 && from < far - 0.5;
+            if (c.visible && Math.abs((c.userData.from ?? -1) - from) > 0.2) {
+              // (rebuilt as the ring moves on: its inner edge follows the ring)
+              const op = ringOf(b.kind).opening, geo = new THREE.RingGeometry(from, far, 24, 1, h.axis! - Math.PI / 2 - op / 2, op);
+              geo.rotateX(-Math.PI / 2);
+              c.geometry.dispose();
+              c.geometry = geo;
+              c.userData.from = from;
+            }
+            (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.4 : 0.12 + 0.12 * pulse;
+          }
           break;
         case 'slab':
         case 'drop': { // the mark where it lands, filling in; the thing itself coming down
@@ -331,13 +350,6 @@ export class BossView {
           for (const m of [am, c.material as THREE.MeshBasicMaterial]) m.opacity = live ? 0.95 : 0.2 + 0.35 * warnK * pulse;
           break;
         }
-        case 'quiet': { // a quiet circle: calm light on the floor and a faint column over it
-          for (const m of v.parts) m.position.set(h.x, floor, h.z);
-          a.scale.setScalar(h.size);
-          c.scale.set(h.size, 6, h.size);
-          am.opacity = 0.3 + 0.15 * Math.sin(time * 4);
-          break;
-        }
         case 'pendulum': { // the blade, swinging on its rod from high above; its lane marked on the floor
           const pd = BOSSES[b.kind].moves.pendulum!, s = live ? pendulumAt(b.kind, h) : 0, top = 24, len = top - 3.6;
           const [blade, rod, mark] = v.parts;
@@ -405,9 +417,6 @@ export class BossView {
           });
           break;
         }
-        case 'toll':
-          a.visible = false; // (the quiet circles are its mark)
-          break;
         case 'squeeze': { // a wall of fire round the arena, closing in
           const r = live ? squeezeRadius(b.kind, h) : h.size;
           a.position.set(h.x, floor, h.z);
@@ -501,7 +510,15 @@ export class BossView {
     const root = new THREE.Group();
     const parts: THREE.Mesh[] = [];
     switch (h.kind) {
-      case 'ring': parts.push(wallRing(HOT, 0.85)); break;
+      case 'ring':
+        if (h.axis === undefined) { parts.push(wallRing(HOT, 0.85)); break; }
+        {
+          // THE CARILLON's bell: a ring of sound, pale gold, open at the hour; and that hour lit on the floor
+          // (its shape is made as it is drawn: see the ring in drawHazards).
+          const rg = ringOf(this.kind);
+          parts.push(wallRing(0xfff0b8, 0.85, [h.axis, rg.opening]), new THREE.Mesh(new THREE.BufferGeometry(), basic(0xfff6d8, 0.35)));
+        }
+        break;
       case 'slab':
         // (a slab of hot metal; the TIDECALLER's is a glob of water)
         parts.push(this.kind === 'tidecaller'
@@ -582,14 +599,6 @@ export class BossView {
         }
         break;
       }
-      case 'quiet': {
-        const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), basic(0xd8f0ff, 0.35));
-        const col = wallRing(0xd8f0ff, 0.12);
-        parts.push(disc, col, floorRing(0.9, 0xffffff));
-        parts[parts.length - 1].scale.setScalar(h.size);
-        break;
-      }
-      case 'toll': parts.push(new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), basic(0xffffff))); break;
       case 'pendulum': {
         const pd = BOSSES[this.kind].moves.pendulum!;
         const blade = new THREE.Mesh(new THREE.BoxGeometry(pd.width, 3.6, h.size), new THREE.MeshLambertMaterial({ color: 0x8a8a96, emissive: 0x2a1a0a }));

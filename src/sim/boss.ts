@@ -21,7 +21,7 @@ import type { Player, SimEvent } from './types';
 //   STORMWING    - circles overhead, then perches on the spire; dives, feathers, lightning, charged platforms,
 //                  gusts, sweeping arms of lightning, and a tornado in its last stage
 //   THE CARILLON - a clockwork bell tower: clock hands sweeping the square (jump the low one, crouch under
-//                  the high one), a toll that spares only those in quiet circles, a pendulum, rolling cogs
+//                  the high one), the bell striking the hour (rings of sound to jump), a pendulum, rolling cogs
 //   TIDECALLER   - a sea serpent that dives and resurfaces in its pools (unhittable under water): bites down
 //                  a marked lane, spits, raises geysers, floods the floor with the tide, whirlpools
 
@@ -37,7 +37,8 @@ export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoo
 /**
  * Something the boss set loose. Harmless while `t < warn` (only its mark shows),
  * then live for `life` seconds.
- *   ring     - a shockwave rolling out over the floor from (x, z); `size` is its radius
+ *   ring     - a shockwave rolling out over the floor from (x, z); `size` is its radius. THE CARILLON's
+ *              (its bell's sound) has a gap where `axis` points (see ringOf)
  *   slab     - a slab in the air from (fx, y, fz), landing on (x, z) at `warn`; `size` its blast
  *   wave     - a wall of lava sweeping the floor along `axis` (0 +x, 1 -x, 2 +z, 3 -z)
  *   tile     - a square of floor that burns, `size` across, centred on (x, z)
@@ -53,12 +54,10 @@ export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoo
  *   tornado  - a tornado round (x, z), pulling everyone in, as long as the stage lasts
  */
 export type HazardKind = 'ring' | 'slab' | 'wave' | 'tile' | 'drop' | 'slag' | 'squeeze' | 'lane' | 'feather' | 'bolt' | 'charge' | 'gust' | 'spin' | 'tornado'
-  | 'hands' | 'quiet' | 'toll' | 'pendulum' | 'cog' | 'geyser' | 'tide' | 'whirl' | 'bubbles';
+  | 'hands' | 'pendulum' | 'cog' | 'geyser' | 'tide' | 'whirl' | 'bubbles';
 export const HAZARD_KINDS: readonly HazardKind[] = ['ring', 'slab', 'wave', 'tile', 'drop', 'slag', 'squeeze', 'lane', 'feather', 'bolt', 'charge', 'gust', 'spin', 'tornado',
-  'hands', 'quiet', 'toll', 'pendulum', 'cog', 'geyser', 'tide', 'whirl', 'bubbles'];
+  'hands', 'pendulum', 'cog', 'geyser', 'tide', 'whirl', 'bubbles'];
 //   hands    - THE CARILLON's clock hands round (x, z): `axis` is where they start (radians), `size` how fast (its stage's `faster`)
-//   quiet    - a quiet circle, `size` across: whoever stands in one when the bell tolls is spared
-//   toll     - the bell tolling at `warn`: everyone not in a quiet circle is hurt
 //   pendulum - a blade swinging along x (`axis` 0, in the lane at z) or along z (`axis` 1, in the lane at x)
 //   cog      - a cog wheel rolling from (fx, fz) towards (x, z), `size` its radius
 //   geyser   - a mark at (x, z); at `warn` a geyser throws whoever is on it into the air
@@ -156,6 +155,27 @@ const foundry = (kind: BossId) => BOSSES[kind].moves as FoundryMoves;
 const storm = (kind: BossId) => BOSSES[kind].moves as StormMoves;
 const carillon = (kind: BossId) => BOSSES[kind].moves as CarillonMoves;
 const tide = (kind: BossId) => BOSSES[kind].moves as TideMoves;
+
+/**
+ * A ring rolling out over the floor: the FOUNDRY's slam shockwave, or THE CARILLON's bell striking
+ * the hour. Where it starts (m from the centre), how fast it rolls, how thick and high it is, what it
+ * does, and the gap it leaves (radians across, 0 for none).
+ */
+export function ringOf(kind: BossId): { start: number; speed: number; width: number; height: number; damage: number; push: number; opening: number } {
+  if (kind === 'carillon') {
+    const tl = carillon(kind).toll;
+    return { start: carillon(kind).hands.inner, speed: tl.speed, width: tl.width, height: tl.height, damage: tl.damage, push: tl.push, opening: tl.opening };
+  }
+  const sl = foundry(kind).slam;
+  return { start: sl.reach, ...sl.ring, opening: 0 };
+}
+
+/** Is (x, z) in a ring's gap? The gap is centred on the ring's `axis` (an angle from +z towards +x). */
+export function inRingGap(h: Hazard, opening: number, x: number, z: number): boolean {
+  if (h.axis === undefined || opening <= 0) return false;
+  const a = Math.atan2(x - h.x, z - h.z) - h.axis;
+  return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) <= opening / 2;
+}
 
 /**
  * Where a part of its body is right now, in its own frame (x right, y up, z forward):
@@ -683,7 +703,7 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
       }
       // One shockwave, or (later stages) a train of them a moment apart: one jump does not clear them all.
       const rings = sl.rings[b.stage] ?? 1;
-      for (let i = 0; i < rings; i++) add(b, { kind: 'ring', x: b.pos.x, y: floor, z: b.pos.z, warn: i * sl.ringGap, life: 6, size: sl.reach, hit: [] });
+      for (let i = 0; i < rings; i++) add(b, { kind: 'ring', x: b.pos.x, y: floor, z: b.pos.z, warn: i * sl.ringGap, life: 6, size: ringOf(b.kind).start, hit: [] });
       b.attack = 'recover';
       b.attackT = 0;
       return;
@@ -799,27 +819,14 @@ function letGo(b: Boss, move: BossMove, w: BossWorld): void {
       break;
     }
     case 'toll': {
-      // Quiet circles: one within a short run of every player (never under their feet: they must move),
-      // out from the tower and apart from each other; more for more players. Then the bell.
-      const tl = carillon(b.kind).toll, n = scaled(b, tl.circles, tl.more), lim = def.arena.half - tl.radius - 1;
-      const spots: { x: number; z: number }[] = [];
-      const fits = (x: number, z: number) => Math.abs(x) <= lim && Math.abs(z) <= lim && Math.hypot(x - b.pos.x, z - b.pos.z) >= 6.5
-        && !spots.some((s) => Math.hypot(s.x - x, s.z - z) < tl.radius * 2.5);
-      for (const p of w.players.filter(standing)) {
-        if (spots.some((s) => Math.hypot(s.x - p.pos.x, s.z - p.pos.z) <= tl.reach)) continue; // one is already near them
-        for (let tries = 0; tries < 60; tries++) {
-          const a = w.rng.range(-Math.PI, Math.PI), r = w.rng.range(4, tl.reach - 1);
-          const x = p.pos.x + Math.cos(a) * r, z = p.pos.z + Math.sin(a) * r;
-          if (fits(x, z)) { spots.push({ x, z }); break; }
-        }
+      // The bell strikes the hour: a ring of sound for each stroke, `every` seconds apart. Each leaves a
+      // gap where the hour points on the clock, a few hours round from the last: jump the ring, or meet its gap.
+      const tl = carillon(b.kind).toll, n = tl.strikes[b.stage] ?? 3;
+      let hour = w.rng.int(0, 11);
+      for (let i = 0; i < n; i++) {
+        add(b, { kind: 'ring', x: b.pos.x, y: floor, z: b.pos.z, axis: (hour * Math.PI) / 6, warn: tl.warn + i * tl.every, life: 6, size: ringOf(b.kind).start, hit: [] });
+        hour = (hour + w.rng.int(3, 9)) % 12;
       }
-      for (let tries = 0; spots.length < n && tries < 200; tries++) {
-        const a = w.rng.range(-Math.PI, Math.PI), r = w.rng.range(8, lim);
-        const x = b.pos.x + Math.cos(a) * r, z = b.pos.z + Math.sin(a) * r;
-        if (fits(x, z)) spots.push({ x, z });
-      }
-      for (const s of spots) add(b, { kind: 'quiet', x: s.x, y: floor, z: s.z, warn: 0, life: tl.warn + 0.3, size: tl.radius });
-      add(b, { kind: 'toll', x: b.pos.x, y: floor, z: b.pos.z, warn: tl.warn, life: 0, size: 0 });
       break;
     }
     case 'pendulum': {
@@ -899,13 +906,15 @@ function stepHazards(b: Boss, w: BossWorld): void {
     switch (h.kind) {
       case 'ring': {
         // Rolling out over the floor. On the floor in its band: hit (once). In the air, or up on a deck: it passes under.
-        const sl = foundry(b.kind).slam, rg = sl.ring;
-        h.size = sl.reach + rg.speed * Math.max(0, h.t - h.warn);
+        // (THE CARILLON's: in its gap, it passes you by too.)
+        const rg = ringOf(b.kind);
+        h.size = rg.start + rg.speed * Math.max(0, h.t - h.warn);
         if (!live) break; // (the next in a train of them, not out yet)
+        if (b.kind === 'carillon' && h.t - DT < h.warn) w.events.push({ t: 'boss', kind: 'toll', pos: bossCentre(b) }); // the stroke of the bell
         for (const p of w.players) {
           if (!standing(p) || h.hit!.includes(p.id) || p.pos.y > floor + rg.height) continue;
           const dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz);
-          if (Math.abs(d - h.size) > rg.width / 2) continue;
+          if (Math.abs(d - h.size) > rg.width / 2 || inRingGap(h, rg.opening, p.pos.x, p.pos.z)) continue;
           h.hit!.push(p.id);
           w.hurt(p, rg.damage, v3(p.pos.x, p.pos.y + 0.3, p.pos.z), v3((dx / d) * rg.push, 5, (dz / d) * rg.push));
         }
@@ -1044,22 +1053,6 @@ function stepHazards(b: Boss, w: BossWorld): void {
             w.hurt(p, hd.damage, v3(p.pos.x, p.pos.y + (band.y0 + band.y1) / 2, p.pos.z), v3((dx / r) * 6, 4, (dz / r) * 6));
           }
         }
-        break;
-      }
-      case 'quiet':
-        break; // only a mark: see 'toll'
-      case 'toll': {
-        if (!live) break;
-        // The bell: everyone not standing in a quiet circle is hurt and thrown back from the tower.
-        const tl = carillon(b.kind).toll, quiet = b.hazards.filter((q) => q.kind === 'quiet');
-        w.events.push({ t: 'boss', kind: 'toll', pos: bossCentre(b) });
-        for (const p of w.players) {
-          if (!standing(p)) continue;
-          if (quiet.some((q) => Math.hypot(p.pos.x - q.x, p.pos.z - q.z) <= q.size)) continue;
-          const dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
-          w.hurt(p, tl.damage, v3(p.pos.x, p.pos.y + 1, p.pos.z), v3((dx / d) * tl.push, 4, (dz / d) * tl.push));
-        }
-        done = true;
         break;
       }
       case 'pendulum': {
