@@ -683,7 +683,9 @@ export class App {
     const s = this.session;
     const building = s instanceof LabSession && !!s.editor;
     const playing = this.state === 'game' && !!s && !building && (!s.match || s.match.phase !== 'lobby');
-    this.music.setMood(this.settings.musicVolume > 0 ? (playing ? 'match' : 'menu') : 'off');
+    // A boss fight plays that boss's theme (BOSS_THEMES); the gauntlet changes it with each boss.
+    const boss = playing && s.match?.mode === 'boss' ? s.view.boss?.kind ?? null : null;
+    this.music.setMood(this.settings.musicVolume > 0 ? (playing ? 'match' : 'menu') : 'off', boss);
   }
 
   private frame = (now: number): void => {
