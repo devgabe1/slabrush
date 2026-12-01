@@ -206,12 +206,23 @@ check('every weapon can hurt the boss', missed.length === 0, missed.length ? `no
     check(`${kind}: nothing hurts it while it is about to change`, b.hp === hp);
     sim.step();
     check(`${kind}: it drops its move and changes form`, b.attack === 'morph' && b.hazards.every((h) => h.kind === 'tornado'), b.attack);
-    const ticks = Math.round(BOSS.morph / DT) - 2;
+    const ticks = Math.round(BOSSES[kind].morph / DT) - 2;
     for (let t = 0; t < ticks; t++) { sim.step(); hurt(500); }
     check(`${kind}: nothing hurts it while it changes form`, b.hp === hp && b.attack === 'morph', `hp ${b.hp} of ${hp}, ${b.attack}`);
     for (let t = 0; t < 4; t++) sim.step();
     hurt(10);
     check(`${kind}: once changed, it fights on and can be hurt`, b.attack !== 'morph' && !b.morphDue && b.hp === hp - 10, `${b.attack}, hp ${b.hp}`);
+  }
+  // Each changes its own way: its own time, and (all but THE CARILLON, which turns on its plinth) its own
+  // pose, drawn in on itself first and bursting out after: the FOUNDRY kneels, the STORMWING wraps its
+  // wings round itself, the TIDECALLER coils down low.
+  for (const kind of BOSS_IDS) {
+    const bd = BOSSES[kind], b = { kind, attack: 'morph' as const, attackT: 0, pos: v3(0, 0, 0) };
+    const mover = bd.parts.find((q) => q.name === ({ foundry: 'fistR', stormwing: 'wingR', tidecaller: 'head' } as Record<string, string>)[kind]) ?? bd.parts[0];
+    const at = (k: number) => { b.attackT = k * bd.morph; return partAt(b, mover)[1]; };
+    check(`${kind}: it takes its own time to change form`, bd.morph >= 2 && bd.morph <= 4, `${bd.morph} s`);
+    if (kind !== 'carillon') check(`${kind}: it draws in on itself, then bursts out in its new form`, at(0.3) < mover.at[1] - 0.3 && at(0.7) > mover.at[1] + 0.3 && Math.abs(at(1) - mover.at[1]) < 0.05,
+      `${mover.name} at ${at(0.3).toFixed(2)} then ${at(0.7).toFixed(2)}, at rest ${mover.at[1]}`);
   }
   // A flyer mid-dive finishes the dive first.
   const { sim, team } = fight(1, false, 5, 'stormwing');

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BOSSES } from '../config/boss';
-import { partAt, type Boss } from '../sim/boss';
+import { MORPH_SWITCH, morphK, morphPhases, partAt, type Boss } from '../sim/boss';
 import { formIn, type CustomBossModel } from './carillonModel';
 
 // The TIDECALLER, drawn: a sea serpent rising out of its pool. Its neck is a chain of
@@ -14,12 +14,20 @@ import { formIn, type CustomBossModel } from './carillonModel';
 // Its stages change it. HIGH TIDE: glowing spots light up down its neck and its fins
 // grow tall. MAELSTROM: its scales go black as the deep, its belly bands and eyes
 // burn, a second pair of horns sweeps up, and a whirlpool turns round it.
+//
+// It changes into each stage inside a waterspout: it coils down low (partAt) as a
+// twisting column of water rises out of its pool round it and swallows it, spray
+// spiralling up the sides; at the switch the spout collapses, water falling away
+// all round in a splash, and it rears up out of it, roaring (the spout is clear
+// sea-green going into HIGH TIDE, dark and churning going into MAELSTROM).
 
 const PAL = { scale: 0x1e5a5a, scaleDark: 0x123a3c, belly: 0x9ac8b0, fin: 0x3ae8c8, horn: 0xd8d0b0, eye: 0xd8fff0, tooth: 0xf0ecdc, mouth: 0x3a0e14 };
 /** MAELSTROM's colours: scales black as the deep, a belly and eyes that burn. */
 const ABYSS = new THREE.Color(0x061418), BELLY_GLOW = new THREE.Color(0x4affd0), EYE_BURN = new THREE.Color(0xff3a3a);
 const BELLY_HALO = BELLY_GLOW.clone().multiplyScalar(0.5);
 const SEGMENTS = 14;
+/** Changing form: the waterspout's height and radius (m), and the spray drops spiralling up it. */
+const SPOUT_HEIGHT = 15, SPOUT_RADIUS = 3.6, SPRAY = 48;
 const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 export function buildTidecaller(): CustomBossModel {
@@ -130,10 +138,78 @@ export function buildTidecaller(): CustomBossModel {
     whirl.add(r);
   }
 
+  // ---- changing form: the waterspout (three twisting sheets of water, one inside another), its spray and its splash
+  const spout = new THREE.Group();
+  spout.visible = false;
+  root.add(spout);
+  const sheets: THREE.Mesh[] = [];
+  for (let i = 0; i < 3; i++) {
+    const geo = new THREE.CylinderGeometry(SPOUT_RADIUS * (0.85 + i * 0.18), SPOUT_RADIUS * (0.55 + i * 0.12), 1, 7 + i * 2, 1, true);
+    geo.translate(0, 0.5, 0);
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x7ae8f0, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+    spout.add(m);
+    sheets.push(m);
+  }
+  const spray: THREE.Mesh[] = [];
+  for (let i = 0; i < SPRAY; i++) {
+    const d = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), new THREE.MeshBasicMaterial({ color: 0xd8ffff, transparent: true, opacity: 0.9, depthWrite: false }));
+    root.add(d);
+    d.visible = false;
+    spray.push(d);
+  }
+  const splash = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48), new THREE.MeshBasicMaterial({ color: 0xd8ffff, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
+  splash.rotation.x = -Math.PI / 2;
+  splash.visible = false;
+  root.add(splash);
+
   const def = BOSSES.tidecaller, part = (name: string) => def.parts.find((p) => p.name === name)!;
   const pt = (b: Boss, name: string) => { const [x, y, z] = partAt(b, part(name)); return new THREE.Vector3(x, y, -z); }; // (three's -z is its forward)
   const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]);
   let sink = 0;
+
+  /** The waterspout at `k` (0..1 through changing form; below 0: none), round its base at `at`. */
+  const drawSpout = (k: number, stage: number, time: number, at: THREE.Vector3) => {
+    spout.visible = splash.visible = false;
+    for (const d of spray) d.visible = false;
+    if (k < 0) return;
+    const ease = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
+    const after = k >= MORPH_SWITCH ? (k - MORPH_SWITCH) * BOSSES.tidecaller.morph : -1; // (seconds since it collapsed)
+    const rise = ease(k / 0.3), fall = after < 0 ? 0 : ease(after / 0.5);
+    const color = stage >= 2 ? 0x1e6070 : 0x7ae8f0, sprayColor = stage >= 2 ? 0x6affd0 : 0xd8ffff;
+    // The spout: rising round it, twisting; collapsing from the top down, spreading as it falls.
+    spout.visible = fall < 1;
+    spout.position.set(at.x, -1, at.z);
+    sheets.forEach((m, i) => {
+      m.scale.set(1 + fall * (1.5 + i * 0.4), Math.max(0.01, (SPOUT_HEIGHT + 1) * rise * (1 - fall)), 1 + fall * (1.5 + i * 0.4));
+      m.rotation.y = time * (2.4 - i * 0.7) * (i % 2 ? -1 : 1);
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(color);
+      mat.opacity = (0.38 + i * 0.1) * (1 - fall);
+    });
+    // Spray: spiralling up its sides while it stands; flung out and falling as it collapses.
+    spray.forEach((d, i) => {
+      const a0 = i * 2.39996, u = (i + 0.5) / SPRAY; // (each drop's place round and up the spout)
+      let x: number, y: number, z: number;
+      if (after < 0) {
+        const up = ((time * 0.7 + u) % 1) * SPOUT_HEIGHT * rise, a = a0 + time * 4;
+        const r = SPOUT_RADIUS * (1.05 + 0.25 * (up / SPOUT_HEIGHT));
+        x = Math.cos(a) * r; y = up; z = Math.sin(a) * r;
+      } else {
+        const h0 = u * SPOUT_HEIGHT, v = 5 + (i % 5);
+        x = Math.cos(a0) * (SPOUT_RADIUS + v * after); y = h0 + 3 * after - 9.8 * after * after; z = Math.sin(a0) * (SPOUT_RADIUS + v * after);
+      }
+      d.visible = y > -1;
+      d.position.set(at.x + x, y, at.z + z);
+      (d.material as THREE.MeshBasicMaterial).color.setHex(sprayColor);
+    });
+    // The splash: a ring of water racing out across the pool as it comes down.
+    splash.visible = after >= 0 && after < 1;
+    if (splash.visible) {
+      splash.position.set(at.x, 0.1, at.z);
+      splash.scale.setScalar(SPOUT_RADIUS + after * 12);
+      (splash.material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - after);
+    }
+  };
 
   return {
     root,
@@ -173,9 +249,15 @@ export function buildTidecaller(): CustomBossModel {
       const resting = b.attack === 'recover';
       head.rotation.set(resting ? -0.15 : -0.25 + Math.sin(time * 1.1) * 0.08, Math.sin(time * 0.8) * 0.15, 0);
       // The jaw gapes as a bite winds up, snaps shut on it.
-      // (changing form, it rears and roars: its jaw wide, its head thrown back)
-      jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : b.attack === 'morph' ? 0.9 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
-      if (b.attack === 'morph') head.rotation.x -= 0.5 * warning;
+      jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
+      // Changing form: inside the waterspout, then rearing up out of it with a roar.
+      const k = b.attack === 'morph' ? morphK(b) : -1;
+      if (k >= 0) {
+        const { gather: g, release: r } = morphPhases(k);
+        jaw.rotation.x = 0.1 + 0.95 * r * (0.85 + 0.15 * Math.sin(time * 30));
+        head.rotation.x += 0.5 * g - 0.6 * r; // (tucked down in the spout; thrown back as it bursts out)
+      }
+      drawSpout(k, b.stage, time, pt(b, 'neck1'));
       lure.visible = b.stage >= 2;
       orb.rotation.y = time * 2;
       // Flash when hit; its fins and eyes flare as it winds up.
