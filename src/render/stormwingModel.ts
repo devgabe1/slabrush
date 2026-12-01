@@ -8,6 +8,11 @@ import * as THREE from 'three';
 // feather tips and spines, and lightning flickers between its wingtips, building
 // up whenever it is about to strike.
 //
+// Its stages change it (`transformStorm`). THUNDERHEAD: its crest and the spines
+// down its back grow long and charged, and its feathers go dark as a thundercloud.
+// EYE OF THE STORM: the storm turns violet, its eyes burn, the plates of its breast
+// part round its heart, and a ring of storm-shards wheels round it.
+//
 // Measurements are in its own frame as three sees it: x to its right, y up, and
 // -z forward (its beak points down -z). The middle of its body is the origin, as
 // the sim's Boss.pos is. The hit boxes (BossDef.parts in config/boss.ts) are what
@@ -49,11 +54,16 @@ export interface StormwingModel {
   arcs: THREE.LineSegments;
   /** The wingtips in the root's frame, for the arcs. */
   tips: [THREE.Object3D, THREE.Object3D];
+  /** What its stages change: the spines and crest that grow, the breast plates that part, the shards that wheel round it. */
+  spines: THREE.Object3D[];
+  plates: THREE.Mesh[];
+  shards: THREE.Group;
 }
 
 export function buildStormwing(): StormwingModel {
   const lit: THREE.MeshLambertMaterial[] = [];
   const glow: THREE.MeshBasicMaterial[] = [];
+  const spines: THREE.Object3D[] = [], plates: THREE.Mesh[] = [];
   // (Each lit material keeps a faint glow of its own in `userData.base`, so the bird reads against a dark sky from below.)
   const litMat = (color: number) => {
     const m = new THREE.MeshLambertMaterial({ color, emissive: 0x000000 });
@@ -96,7 +106,9 @@ export function buildStormwing(): StormwingModel {
     // Overlapping armour plates down the breast.
     const p = box(1.9 - i * 0.2, 0.32, 0.5, M.plate, 0, 0.45 - i * 0.38, -1.95 + i * 0.18);
     p.rotation.x = 0.35;
+    p.userData.x = 0;
     body.add(p);
+    plates.push(p);
   }
   for (const s of [-1, 1]) {
     // Heavy shoulders where the wings join.
@@ -110,6 +122,7 @@ export function buildStormwing(): StormwingModel {
     sp.position.set(0, 0.92, -1.1 + i * 0.6);
     sp.rotation.x = 0.75; // raked back
     body.add(sp);
+    spines.push(sp);
   }
   // Its heart (the last stage's weak spot): a storm-crystal in the breast, bared when the plates part.
   const heartGeo = new THREE.OctahedronGeometry(0.62);
@@ -140,6 +153,7 @@ export function buildStormwing(): StormwingModel {
     sp.position.set(i * 0.25, 0.6, 0.25);
     sp.rotation.set(1.15, 0, i * -0.22);
     head.add(sp);
+    spines.push(sp);
     const tip = spike(0.07, 0.35, M.charge);
     tip.position.set(0, len, 0);
     sp.add(tip);
@@ -252,10 +266,52 @@ export function buildStormwing(): StormwingModel {
   arcs.frustumCulled = false;
   root.add(arcs);
 
-  return { root, pose, wings, head, tail, heart, lit, glow, arcs, tips: [tips[0], tips[1]] };
+  // ---- storm-shards: crystals of charge that wheel round it in its last stage
+  const shards = new THREE.Group();
+  shards.visible = false;
+  root.add(shards);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.32 + (i % 3) * 0.1), glowMat(0xd8c8ff));
+    c.scale.y = 1.8;
+    c.position.set(Math.cos(a) * 7.5, (i % 2 ? 0.8 : -0.6), Math.sin(a) * 7.5);
+    shards.add(c);
+  }
+
+  return { root, pose, wings, head, tail, heart, lit, glow, arcs, tips: [tips[0], tips[1]], spines, plates, shards };
 }
 
 const ARC_POINTS = 9;
+
+/** The colours its stages turn it: feathers dark as a thundercloud, then a storm gone violet. */
+const CLOUD = new THREE.Color(0x14182a), VIOLET = new THREE.Color(0xc8a8ff), BURN = new THREE.Color(0xff5ad8);
+
+/**
+ * Its look at this `form` (0..2, easing between stages): `cloud` (0..1) how far into
+ * THUNDERHEAD, `eye` how far into EYE OF THE STORM. Recolours its materials (each keeps its
+ * first colour in `userData.own`), grows its spines, parts its plates and wheels its shards.
+ */
+export function transformStorm(m: StormwingModel, cloud: number, eye: number, time: number): void {
+  for (const mat of m.lit) {
+    const own = (mat.userData.ownColor ??= mat.color.clone()) as THREE.Color;
+    mat.color.copy(own).lerp(CLOUD, cloud * 0.55);
+  }
+  for (const mat of m.glow) {
+    const hex = (mat.userData.own ??= mat.color.getHex()) as number;
+    // (the eyes burn magenta, everything else goes violet)
+    mat.userData.tint = new THREE.Color(hex).lerp(hex === PAL.eye ? BURN : VIOLET, eye).getHex();
+  }
+  for (const s of m.spines) s.scale.set(1 + cloud * 0.3, 1 + cloud * 0.7, 1 + cloud * 0.3);
+  m.plates.forEach((p, i) => {
+    // The breast plates part to the sides round its heart, alternately.
+    p.position.x = (i % 2 ? 1 : -1) * eye * 0.55;
+    p.rotation.z = (i % 2 ? -1 : 1) * eye * 0.4;
+  });
+  m.shards.visible = eye > 0.02;
+  m.shards.scale.setScalar(eye);
+  m.shards.rotation.y = time * 0.9;
+  m.shards.children.forEach((c, i) => { c.rotation.y = time * 3 + i; c.position.y = Math.sin(time * 2 + i) * 0.9; });
+}
 
 /**
  * Lightning: two jagged arcs from each wingtip curving in over its back (a new shape every

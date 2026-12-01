@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BOSSES } from '../config/boss';
 import { partAt, type Boss } from '../sim/boss';
-import type { CustomBossModel } from './carillonModel';
+import { formIn, type CustomBossModel } from './carillonModel';
 
 // The TIDECALLER, drawn: a sea serpent rising out of its pool. Its neck is a chain of
 // scaled segments laid along a curve through the very points its hit boxes are at
@@ -10,8 +10,15 @@ import type { CustomBossModel } from './carillonModel';
 // fins down its back, a heavy head with swept horns and fin-frills, burning eyes and a
 // jaw of teeth that gapes as it bites; in its last stage a lure glows on a stalk over
 // its brow. A ring of ripples where it breaks the water. Under water, it is not drawn.
+//
+// Its stages change it. HIGH TIDE: glowing spots light up down its neck and its fins
+// grow tall. MAELSTROM: its scales go black as the deep, its belly bands and eyes
+// burn, a second pair of horns sweeps up, and a whirlpool turns round it.
 
 const PAL = { scale: 0x1e5a5a, scaleDark: 0x123a3c, belly: 0x9ac8b0, fin: 0x3ae8c8, horn: 0xd8d0b0, eye: 0xd8fff0, tooth: 0xf0ecdc, mouth: 0x3a0e14 };
+/** MAELSTROM's colours: scales black as the deep, a belly and eyes that burn. */
+const ABYSS = new THREE.Color(0x061418), BELLY_GLOW = new THREE.Color(0x4affd0), EYE_BURN = new THREE.Color(0xff3a3a);
+const BELLY_HALO = BELLY_GLOW.clone().multiplyScalar(0.5);
 const SEGMENTS = 14;
 const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1);
 
@@ -33,7 +40,8 @@ export function buildTidecaller(): CustomBossModel {
   const root = new THREE.Group();
 
   // ---- the neck: segments, each a scaled block with a belly plate and a dorsal fin
-  const segs: THREE.Group[] = [];
+  const segs: THREE.Group[] = [], fins: THREE.Mesh[] = [], spots: THREE.Mesh[] = [];
+  const spotMat = G(0x8affe8);
   for (let i = 0; i < SEGMENTS; i++) {
     const k = i / (SEGMENTS - 1), w = 2.5 - k * 0.7;
     const g = new THREE.Group();
@@ -44,6 +52,13 @@ export function buildTidecaller(): CustomBossModel {
     fin.position.set(0, w * 0.46, 0);
     fin.rotation.x = -0.5;
     g.add(fin);
+    fins.push(fin);
+    // Glowing spots down its flanks (HIGH TIDE on).
+    if (i % 2 === 0) for (const sx of [-1, 1]) {
+      const spot = box(0.06, 0.34, 0.34, spotMat, sx * (w / 2 + 0.02), 0.1, 0);
+      g.add(spot);
+      spots.push(spot);
+    }
     segs.push(g);
   }
 
@@ -65,6 +80,15 @@ export function buildTidecaller(): CustomBossModel {
       fr.rotation.set(0.35 * f, 0, sx * (0.5 + f * 0.25));
       head.add(fr);
     }
+  }
+  // A second pair of horns, sweeping up off the brow (MAELSTROM).
+  const horns2: THREE.Mesh[] = [];
+  for (const sx of [-1, 1]) {
+    const horn = spike(0.2, 1.6, M.horn);
+    horn.position.set(sx * 0.55, 1.05, -0.4);
+    horn.rotation.set(0.9, 0, sx * -0.6);
+    head.add(horn);
+    horns2.push(horn);
   }
   // The jaw, hinged at the back; teeth along the upper and lower jaw.
   const jaw = new THREE.Group();
@@ -97,6 +121,14 @@ export function buildTidecaller(): CustomBossModel {
   const ripple = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32), new THREE.MeshBasicMaterial({ color: 0x7affe8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
   ripple.rotation.x = -Math.PI / 2;
   root.add(ripple);
+  // A whirlpool round it (MAELSTROM): broken rings turning, the inner faster.
+  const whirl = new THREE.Group();
+  root.add(whirl);
+  for (const [inner, outer, arc] of [[3, 4.2, 1.5], [5, 6, 1.7], [6.8, 7.6, 1.3]] as const) {
+    const r = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 40, 1, 0, Math.PI * arc), new THREE.MeshBasicMaterial({ color: 0x9affef, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+    r.rotation.x = -Math.PI / 2;
+    whirl.add(r);
+  }
 
   const def = BOSSES.tidecaller, part = (name: string) => def.parts.find((p) => p.name === name)!;
   const pt = (b: Boss, name: string) => { const [x, y, z] = partAt(b, part(name)); return new THREE.Vector3(x, y, -z); }; // (three's -z is its forward)
@@ -105,7 +137,18 @@ export function buildTidecaller(): CustomBossModel {
 
   return {
     root,
-    update(b, time, warning, flash) {
+    update(b, time, warning, flash, form) {
+      const high = formIn(form, 1), deep = formIn(form, 2);
+      M.scale.color.setHex(PAL.scale).lerp(ABYSS, deep * 0.8);
+      M.scaleDark.color.setHex(PAL.scaleDark).lerp(ABYSS, deep);
+      M.belly.color.setHex(PAL.belly).lerp(BELLY_GLOW, deep);
+      M.belly.userData.base.setHex(PAL.belly).multiplyScalar(0.12).lerp(BELLY_HALO, deep); // (its belly lights up)
+      glow.find((g) => g.mat === M.eye)!.own.setHex(PAL.eye).lerp(EYE_BURN, deep);
+      for (const s of spots) { s.visible = high > 0.01; s.scale.setScalar(high); }
+      for (const f of fins) f.scale.set(1, 1 + high * 0.7, 1 + high * 0.3);
+      for (const h of horns2) { h.visible = deep > 0.01; h.scale.set(1, deep, 1); }
+      whirl.visible = deep > 0.01;
+      whirl.children.forEach((r, i) => { r.rotation.z = time * (1.2 + i * 0.6) * (i % 2 ? -1 : 1); ((r as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.4 * deep; });
       // Diving: it sinks away, then is gone until it comes up again.
       const under = b.hidden || b.attack === 'submerge' || b.attack === 'emerge';
       sink = under ? Math.min(1, sink + 0.05) : Math.max(0, sink - 0.08);
@@ -138,6 +181,7 @@ export function buildTidecaller(): CustomBossModel {
       const flare = 0.8 + 0.2 * Math.sin(time * 4) + warning * 0.8 * (0.6 + 0.4 * Math.sin(time * 24));
       for (const g of glow) g.mat.color.copy(g.own).multiplyScalar(flash ? 1.6 : flare);
       ripple.position.set(pts[1].x, 0.05 + sink * 9, pts[1].z);
+      whirl.position.copy(ripple.position);
       ripple.scale.setScalar(1 + 0.15 * Math.sin(time * 3));
     },
     dispose() {

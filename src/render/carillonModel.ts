@@ -12,23 +12,41 @@ import { toBossFrame, type Boss } from '../sim/boss';
 // behind wooden shutters, gone in MIDNIGHT (the bell itself is then a weak spot), and it
 // swings when it tolls. A slate spire and a weathervane on top.
 //
+// Its stages change it. TOCK: its brickwork cracks, light pouring out of the cracks
+// from the works inside, and the numerals on its faces start to glow. MIDNIGHT: its
+// clock faces go dark as the night sky, its eyes burn red, and the hours come loose:
+// twelve glowing numerals wheel round its belfry.
+//
 // Its own frame, as three sees it: x right, y up from the floor, -z forward. The hit boxes
 // are BossDef.parts (config/boss.ts); this fills them.
 
 const PAL = {
   stone: 0x6a5e52, stoneDark: 0x4a4038, brick: 0x7a5a46, wood: 0x5a3e2a, slate: 0x3a3a4a,
   face: 0xe8dcc0, numeral: 0x2a2420, brass: 0xc89a3a, gold: 0xe0b040, eye: 0xffb030, hub: 0xffc04a, mouth: 0x1a1210,
+  night: 0x18203a, // its faces at MIDNIGHT
+  redEye: 0xff2a1a, // its eyes at MIDNIGHT
+  crack: 0xffd27a, // the light from its works, through the cracks
 };
 
 /** A crafted boss model: what BossView needs to draw and animate it. */
 export interface CustomBossModel {
   root: THREE.Group;
-  /** `look`: where the nearest player is (in the world), for eyes that follow them. */
-  update(b: Boss, time: number, warning: number, flash: boolean, look?: Vec3): void;
+  /**
+   * `form`: its look, 0 to its last stage, easing from one stage's look to the next (see formIn).
+   * `look`: where the nearest player is (in the world), for eyes that follow them.
+   */
+  update(b: Boss, time: number, warning: number, flash: boolean, form: number, look?: Vec3): void;
   dispose(): void;
 }
 
+/** 0 below stage `from`, 1 once fully in it, eased between: how far a boss's `form` is into that stage's look. */
+export function formIn(form: number, from: number): number {
+  const k = Math.max(0, Math.min(1, form - from + 1));
+  return k * k * (3 - 2 * k);
+}
+
 const FACE_Y = 6.1, FACE_Z = -2.92;
+const NIGHT = new THREE.Color(PAL.night), GOLD_GLOW = new THREE.Color(0xffd860), RED_EYE = new THREE.Color(PAL.redEye);
 
 export function buildCarillon(): CustomBossModel {
   const lit: THREE.MeshLambertMaterial[] = [], glow: { mat: THREE.MeshBasicMaterial; own: THREE.Color }[] = [];
@@ -180,6 +198,37 @@ export function buildCarillon(): CustomBossModel {
     for (let i = -2; i <= 2; i++) s.add(box(0.62, 2.6, 0.12, M.wood, i * 0.66, 10.2, -2.1));
   }
 
+  // ---- cracks in the brickwork (TOCK on), light from the works inside pouring out of them
+  const crackMat = G(PAL.crack);
+  const cracks: THREE.Mesh[] = [];
+  for (let side = 0; side < 4; side++) {
+    const s = new THREE.Group();
+    s.rotation.y = (side * Math.PI) / 2;
+    body.add(s);
+    // (round the clock face: the corners of the wall, a jagged line of two or three pieces each)
+    for (const [x, y, len, tilt] of [[-2.2, 7.6, 1.1, 0.5], [-2.0, 6.9, 0.8, -0.3], [2.25, 4.8, 1.2, -0.6], [2.0, 4.3, 0.6, 0.4], [1.9, 7.9, 0.7, 1.1]] as const) {
+      const c = box(0.14, len, 0.06, crackMat, x, y, -2.83);
+      c.rotation.z = tilt;
+      s.add(c);
+      cracks.push(c);
+    }
+  }
+
+  // ---- the hours come loose (MIDNIGHT): twelve glowing numerals wheeling round the belfry
+  const hours = new THREE.Group();
+  hours.position.y = 10.2;
+  body.add(hours);
+  const hourMat = G(0xffd860);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2, n = new THREE.Group();
+    n.position.set(Math.cos(a) * 5, 0, Math.sin(a) * 5);
+    n.rotation.y = -a + Math.PI / 2;
+    // A numeral: one, two or three strokes, like the marks on its faces.
+    const strokes = (i % 3) + 1;
+    for (let k = 0; k < strokes; k++) n.add(box(0.2, 0.9, 0.12, hourMat, (k - (strokes - 1) / 2) * 0.34, 0, 0));
+    hours.add(n);
+  }
+
   // ---- roof and spire, a weathervane on top
   const roof = new THREE.Mesh(new THREE.ConeGeometry(3.9, 3, 4), M.slate);
   roof.rotation.y = Math.PI / 4;
@@ -194,9 +243,21 @@ export function buildCarillon(): CustomBossModel {
   let gape = 0;
   return {
     root,
-    update(b, time, warning, flash, look) {
+    update(b, time, warning, flash, form, look) {
       const stage = b.stage, toll = b.attack === 'toll';
+      // Its stages: cracked and glowing (TOCK), then dark as midnight with its hours wheeling round it.
+      const tock = formIn(form, 1), midnight = formIn(form, 2);
+      M.face.color.setHex(PAL.face).lerp(NIGHT, midnight);
+      M.numeral.color.setHex(PAL.numeral).lerp(GOLD_GLOW, Math.max(tock * 0.5, midnight));
+      glow.find((g) => g.mat === M.eye)!.own.setHex(PAL.eye).lerp(RED_EYE, midnight);
+      for (const c of cracks) { c.visible = tock > 0.01; c.scale.y = tock; }
+      hours.visible = midnight > 0.01;
+      hours.scale.setScalar(midnight);
+      hours.rotation.y = -time * 0.5;
+      hours.children.forEach((n, i) => { n.position.y = Math.sin(time * 1.5 + i) * 0.4; });
       for (const m of lit) m.emissive.setRGB(flash ? 0.85 : warning * 0.22, flash ? 0.85 : warning * 0.12, flash ? 0.85 : 0);
+      // (its numerals glow, for real, once they turn gold)
+      if (!flash) M.numeral.emissive.setRGB(0.5 * Math.max(tock * 0.4, midnight), 0.38 * Math.max(tock * 0.4, midnight), 0.1 * midnight);
       const blaze = 0.8 + 0.2 * Math.sin(time * 5) + warning * 0.9 * (0.6 + 0.4 * Math.sin(time * 26));
       for (const g of glow) g.mat.color.copy(g.own).multiplyScalar(flash ? 1.6 : blaze);
       for (const g of gears) g.rotation.z += 0.012 * (1 + stage) * (g.userData.dir as number);

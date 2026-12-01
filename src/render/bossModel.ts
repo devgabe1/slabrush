@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { BOSSES, type BossId } from '../config/boss';
 import { cogAt, fromBossFrame, handAngles, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
-import { buildStormwing, drawArcs, type StormwingModel } from './stormwingModel';
-import { buildCarillon, type CustomBossModel } from './carillonModel';
+import { buildStormwing, drawArcs, transformStorm, type StormwingModel } from './stormwingModel';
+import { buildCarillon, formIn, type CustomBossModel } from './carillonModel';
 import { buildTidecaller } from './tidecallerModel';
 
 // BOSS rooms: the boss, drawn, and what it sets loose. Every block of its body is
@@ -12,9 +12,22 @@ import { buildTidecaller } from './tidecallerModel';
 // go with its stages. Every move shows its warning: the pose, the fists glowing,
 // and a mark on the floor where it will land. When it is hurt it flashes;
 // beaten, it sinks into its lava.
+//
+// Each stage also changes how it looks (only the drawing: the hit boxes are the
+// same). Its `form` eases from one stage to the next over MORPH seconds, so the
+// new look grows in while it shudders, flashes and throws off a ring of light:
+// the FOUNDRY cracks open and chars black, the STORMWING's storm turns violet
+// round it, THE CARILLON's face goes dark as midnight, the TIDECALLER glows like
+// something from the deep (each model's own file says how).
 
 const FLASH = 0.09; // seconds it flashes white when hit
 const HOT = 0xff5a1a, WARN = 0xff3a1e, LAVA = 0xff8a2a;
+const MORPH = 1.4; // seconds a change of stage takes to show: the shudder, and the new look growing in
+const CHAR = 0x1c1412; // the FOUNDRY's iron, burnt black in its last stage
+/** The colour of the ring of light each boss throws off as it changes. */
+const CHAR_COLOR = new THREE.Color(CHAR);
+const VIOLET_ARC = new THREE.Color(0xe0c8ff); // the STORMWING's lightning in its last stage
+const MORPH_COLOR: Record<BossId, number> = { foundry: 0xffa03a, stormwing: 0xb89aff, carillon: 0xffc04a, tidecaller: 0x7affe8 };
 
 /** A flat ring on the floor, radius 1 (scale it). */
 function floorRing(inner: number, color: number): THREE.Mesh {
@@ -55,6 +68,14 @@ export class BossView {
   /** THE CARILLON's and the TIDECALLER's own crafted models (carillonModel.ts, tidecallerModel.ts). */
   private custom: CustomBossModel | null = null;
   private seed = 1;
+  /** Its look, from 0 to its last stage, easing after b.stage (-1 until the first update, which snaps to it). */
+  private form = -1;
+  private lastStage = -1;
+  /** Seconds left of a change of stage, and the ring of light it throws off. */
+  private morph = 0;
+  private morphRing: THREE.Mesh;
+  /** The FOUNDRY's extras, shown by stage: molten seams, slag horns, a crown of fire, embers. */
+  private forge: { seams: { mesh: THREE.Mesh; from: number }[]; horns: THREE.Mesh[]; crown: THREE.Mesh[]; embers: THREE.Mesh[]; eyes: THREE.MeshBasicMaterial[] } | null = null;
 
   constructor(kind: BossId) {
     this.kind = kind;
@@ -76,13 +97,17 @@ export class BossView {
     });
     // Glowing eyes and molten seams, so it reads as alive from across the arena (the FOUNDRY: the STORMWING has its own).
     const head = this.storm || this.custom ? undefined : def.parts.find((p) => p.name === 'head');
+    const eyes: THREE.MeshBasicMaterial[] = [];
     if (head) {
       for (const sx of [-0.5, 0.5]) {
-        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.25, 0.1), new THREE.MeshBasicMaterial({ color: 0xffc04a }));
+        const mat = new THREE.MeshBasicMaterial({ color: 0xffc04a });
+        eyes.push(mat);
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.25, 0.1), mat);
         eye.position.set(sx, head.at[1] + 0.15, -(head.at[2] + head.size[2] / 2 + 0.05));
         this.body.add(eye);
       }
     }
+    if (kind === 'foundry') this.forge = this.buildForge(eyes);
     const torso = def.parts.find((p) => p.name === 'torso');
     if (torso) {
       for (const [x, y] of [[-1.9, 1], [1.7, -0.6], [-0.9, -1.3]]) {
@@ -95,7 +120,110 @@ export class BossView {
     this.slamMark = floorRing(0.82, WARN);
     this.slamMark.scale.setScalar(def.moves.slam?.fist ?? 1);
     this.world.add(this.slamMark);
+    this.morphRing = wallRing(MORPH_COLOR[kind], 0.7);
+    this.morphRing.visible = false;
+    this.world.add(this.morphRing);
     this.group.add(this.body);
+  }
+
+  /**
+   * The FOUNDRY's look by stage. MELTDOWN: molten seams split its arms, legs and head, and
+   * horns of slag push up from its shoulders. CORE: its iron chars black, the seams blaze
+   * white-hot, a crown of fire burns on its head and embers pour off it. Seams and horns
+   * hang on the part they crack, so they move with its arms.
+   */
+  private buildForge(eyes: THREE.MeshBasicMaterial[]): NonNullable<BossView['forge']> {
+    const def = BOSSES[this.kind];
+    const on = (name: string) => this.parts.find((p) => def.parts[p.index].name === name);
+    const seams: { mesh: THREE.Mesh; from: number }[] = [];
+    // A seam on the front face of a part, `u` and `v` across it (-0.5..0.5), turned by `tilt`.
+    const seam = (name: string, u: number, v: number, len: number, tilt: number, from: number) => {
+      const p = on(name);
+      if (!p) return;
+      const size = def.parts[p.index].size;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.16, len, 0.05), new THREE.MeshBasicMaterial({ color: LAVA }));
+      m.position.set(u * size[0], v * size[1], -(size[2] / 2 + 0.03));
+      m.rotation.z = tilt;
+      p.mesh.add(m);
+      seams.push({ mesh: m, from });
+    };
+    for (const s of [-1, 1]) {
+      const side = s < 0 ? 'L' : 'R';
+      seam('arm' + side, 0.15 * s, 0.2, 1.6, 0.4 * s, 1);
+      seam('arm' + side, -0.2 * s, -0.25, 1.1, -0.3 * s, 2);
+      seam('fist' + side, 0.1 * s, 0.1, 0.9, 0.7, 1);
+    }
+    seam('legs', -0.25, 0.1, 1.4, 0.3, 1);
+    seam('legs', 0.28, -0.1, 1.2, -0.4, 2);
+    seam('head', 0.3, 0.35, 0.7, 0.5, 1);
+    seam('torso', 0.05, 0.38, 1.0, 1.3, 2);
+    seam('torso', 0.38, 0.1, 1.3, -0.2, 2);
+    // Horns of slag, on its shoulders: cones that grow up out of the arm blocks.
+    const horns: THREE.Mesh[] = [];
+    for (const name of ['armL', 'armR']) {
+      const p = on(name);
+      if (!p) continue;
+      const size = def.parts[p.index].size, s = name === 'armL' ? -1 : 1;
+      for (const [dx, h, lean] of [[0, 1.6, 0.35], [0.45, 1.0, 0.7]] as const) {
+        const geo = new THREE.ConeGeometry(0.32, h, 5);
+        geo.translate(0, h / 2, 0);
+        const horn = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x2a1e1a, emissive: 0x5a1a04 }));
+        horn.position.set(dx * s, size[1] / 2, 0);
+        horn.rotation.z = -lean * s;
+        p.mesh.add(horn);
+        horns.push(horn);
+      }
+    }
+    // A crown of fire round the top of its head: blocks that flicker and lick upwards.
+    const crown: THREE.Mesh[] = [];
+    const head = on('head');
+    if (head) {
+      const size = def.parts[head.index].size;
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2;
+        const geo = new THREE.BoxGeometry(0.42, 1, 0.42);
+        geo.translate(0, 0.5, 0);
+        const f = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: i % 2 ? 0xffd04a : 0xff6a1a, transparent: true, opacity: 0.9, depthWrite: false }));
+        f.position.set(Math.cos(a) * size[0] * 0.42, size[1] / 2, Math.sin(a) * size[2] * 0.42);
+        head.mesh.add(f);
+        crown.push(f);
+      }
+    }
+    // Embers rising off it (positions set each frame).
+    const embers: THREE.Mesh[] = [];
+    for (let i = 0; i < 24; i++) {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.18), new THREE.MeshBasicMaterial({ color: i % 3 ? 0xff8a2a : 0xffe08a }));
+      this.body.add(e);
+      embers.push(e);
+    }
+    return { seams, horns, crown, embers, eyes };
+  }
+
+  /** The FOUNDRY, as far into its stages' looks as `form` says. */
+  private updateForge(f: NonNullable<BossView['forge']>, time: number): void {
+    const melt = formIn(this.form, 1), core = formIn(this.form, 2);
+    const hot = new THREE.Color(LAVA).lerp(new THREE.Color(0xfff0c0), core);
+    for (const s of f.seams) {
+      const k = formIn(this.form, s.from);
+      s.mesh.visible = k > 0.01;
+      s.mesh.scale.set(1, k, 1);
+      (s.mesh.material as THREE.MeshBasicMaterial).color.copy(hot).multiplyScalar(0.85 + 0.15 * Math.sin(time * 7 + s.mesh.id));
+    }
+    for (const h of f.horns) { h.visible = melt > 0.01; h.scale.set(1, melt, 1); }
+    for (const [i, c] of f.crown.entries()) {
+      c.visible = core > 0.01;
+      c.scale.set(1, core * (0.9 + 0.7 * Math.abs(Math.sin(time * 9 + i * 1.7))), 1);
+    }
+    for (const m of f.eyes) m.color.setHex(0xffc04a).lerp(new THREE.Color(0xffffff), core);
+    // Embers: a few off its vents in MELTDOWN, a stream of them at its CORE.
+    const count = Math.round(f.embers.length * (melt * 0.35 + core * 0.65));
+    f.embers.forEach((e, i) => {
+      e.visible = i < count;
+      if (!e.visible) return;
+      const k = (time * 0.45 + i * 0.137) % 1;
+      e.position.set(Math.sin(i * 2.4) * 3 + Math.sin(time + i) * 0.4 * k, 6.5 + k * 7, Math.cos(i * 1.9) * 1.6);
+      e.scale.setScalar(1 - k);
+    });
   }
 
   /** `look`: where the nearest player is, for a boss whose eyes follow them. */
@@ -106,12 +234,23 @@ export class BossView {
     if (this.lastHp >= 0 && b.hp < this.lastHp) this.flash = FLASH;
     this.lastHp = b.hp;
     this.flash = Math.max(0, this.flash - dt);
+    // Its look follows its stage: snapped to it on the first frame (a fight joined late), eased after that.
+    if (this.form < 0) this.form = this.lastStage = b.stage;
+    if (b.stage !== this.lastStage) {
+      if (b.stage > this.lastStage) this.morph = MORPH;
+      this.lastStage = b.stage;
+    }
+    this.form += Math.sign(b.stage - this.form) * Math.min(Math.abs(b.stage - this.form), dt / MORPH);
+    this.morph = Math.max(0, this.morph - dt);
+    if (this.morph > MORPH - 0.18) this.flash = Math.max(this.flash, 0.02); // (a bright flash as it starts to change)
 
     const moving = b.attack !== 'idle' && b.attack !== 'recover' && b.attack !== 'down' && b.attack !== 'swoop';
     const warning = moving ? Math.min(1, b.attackT / windupOf(b.kind, b.attack as Exclude<typeof b.attack, 'idle' | 'recover' | 'down' | 'swoop'>)) : 0;
     const pulse = 0.5 + 0.5 * Math.sin(time * 18);
     if (this.storm) this.updateStorm(this.storm, b, time, warning);
-    this.custom?.update(b, time, warning, this.flash > 0, look);
+    this.custom?.update(b, time, warning, this.flash > 0, this.form, look);
+    if (this.forge) this.updateForge(this.forge, time);
+    const charred = this.forge ? formIn(this.form, 2) * 0.75 : 0, glowing = this.forge ? formIn(this.form, 1) : 0;
     for (const p of this.parts) {
       const part = def.parts[p.index];
       p.mesh.visible = partShown(part, b.stage);
@@ -128,7 +267,10 @@ export class BossView {
         const heat = hand ? warning * (0.6 + 0.4 * pulse) * (part.name.startsWith('fist') ? 1 : 0.5) : 0;
         // (red-hot for the FOUNDRY, crackling blue-white for the STORMWING)
         const [r, g, bl] = def.flight ? [heat * 0.35, heat * 0.7, heat] : [heat, heat * 0.25, 0];
-        p.mat.emissive.setRGB(this.flash > 0 ? 0.9 : r, this.flash > 0 ? 0.9 : g, this.flash > 0 ? 0.9 : bl);
+        // (the FOUNDRY in its later stages: iron glowing dull red from inside, then burnt black)
+        const ember = glowing * (0.1 + 0.04 * Math.sin(time * 2 + p.index));
+        p.mat.color.copy(p.base).lerp(CHAR_COLOR, charred);
+        p.mat.emissive.setRGB(this.flash > 0 ? 0.9 : r + ember, this.flash > 0 ? 0.9 : g + ember * 0.2, this.flash > 0 ? 0.9 : bl);
       } else {
         // Glowing parts throb; the exposed core in its last stage throbs hard.
         const throb = part.name === 'core' && b.stage >= 2 ? 0.7 + 0.5 * Math.sin(time * 9) : 0.85 + 0.15 * Math.sin(time * 3 + p.index);
@@ -158,6 +300,17 @@ export class BossView {
       // Breathing, and a lean forward while its fists rest on the floor.
       this.body.position.y = Math.sin(time * (1.6 + b.stage * 0.6)) * 0.08;
       this.body.rotation.x = b.attack === 'recover' ? -0.12 : 0;
+    }
+    // Changing: it shudders, and a ring of light rushes out from it across the arena.
+    const k = this.morph > 0 ? 1 - this.morph / MORPH : 1;
+    const shake = this.morph > 0 ? 0.18 * (1 - k) : 0;
+    this.body.position.x = shake * Math.sin(time * 61);
+    this.body.position.z = shake * Math.cos(time * 53);
+    this.morphRing.visible = this.morph > 0;
+    if (this.morphRing.visible) {
+      this.morphRing.position.set(b.pos.x, def.arena.floor, b.pos.z);
+      this.morphRing.scale.set(2 + k * 22, 6 * (1 - k) + 0.5, 2 + k * 22);
+      (this.morphRing.material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - k);
     }
     this.drawHazards(b, time);
   }
@@ -192,6 +345,9 @@ export class BossView {
     m.pose.position.y = flying ? -Math.sin(time * rate) * 0.18 : 0;
     m.head.rotation.set(0.12 * Math.sin(time * 1.3) + (warning > 0 ? -0.25 * warning : 0), 0.15 * Math.sin(time * 0.7), 0);
     m.tail.rotation.set(0.08 * Math.sin(time * rate + 1), 0.12 * Math.sin(time * 1.1), 0);
+    // Its stages: a thundercloud, then the eye of a violet storm.
+    const cloud = formIn(this.form, 1), eye = formIn(this.form, 2);
+    transformStorm(m, cloud, eye, time);
     // Hit: a white flash. Winding up: its charge flares.
     const f = this.flash > 0 ? 0.85 : 0;
     for (const mat of m.lit) {
@@ -200,15 +356,15 @@ export class BossView {
     }
     const flare = 0.75 + 0.25 * Math.sin(time * 6) + warning * 0.8 * (0.6 + 0.4 * Math.sin(time * 30));
     for (const mat of m.glow) {
-      // (each glow keeps its own hue: charge cyan, eyes white, the eye halo deep blue)
-      const own = (mat.userData.own ??= mat.color.getHex()) as number;
-      mat.color.setHex(own).multiplyScalar(this.flash > 0 ? 1.6 : flare);
+      // (each glow keeps its own hue: charge cyan, eyes white, the eye halo deep blue; turned by its stage in transformStorm)
+      mat.color.setHex(mat.userData.tint as number).multiplyScalar(this.flash > 0 ? 1.6 : flare * (1 + cloud * 0.15));
     }
     m.heart.visible = b.stage >= 2;
     m.heart.rotation.y = time * 1.5;
     m.heart.scale.setScalar(1 + 0.15 * Math.sin(time * 9));
     // Lightning over its back: always a flicker in its later stages, a storm of it as an attack comes.
-    const crackle = b.attack === 'down' ? 0 : Math.max(warning, b.stage >= 1 ? 0.25 : 0.08);
+    const crackle = b.attack === 'down' ? 0 : Math.max(warning, 0.08 + cloud * 0.17 + eye * 0.25);
+    (m.arcs.material as THREE.LineBasicMaterial).color.setHex(0xd8f8ff).lerp(VIOLET_ARC, eye);
     drawArcs(m, crackle, () => ((this.seed = (this.seed * 16807) % 2147483647) / 2147483647));
   }
 
