@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { BOSSES, type BossId } from '../config/boss';
-import { cogAt, fromBossFrame, handAngles, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
-import { buildStormwing, drawArcs, type StormwingModel } from './stormwingModel';
-import { buildCarillon, type CustomBossModel } from './carillonModel';
+import { MORPH_SWITCH, cogAt, fromBossFrame, handAngles, morphK, morphPhases, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
+import { buildStormwing, drawArcs, morphStorm, transformStorm, type StormwingModel } from './stormwingModel';
+import { buildCarillon, formIn, type CustomBossModel } from './carillonModel';
 import { buildTidecaller } from './tidecallerModel';
 
 // BOSS rooms: the boss, drawn, and what it sets loose. Every block of its body is
@@ -12,9 +12,35 @@ import { buildTidecaller } from './tidecallerModel';
 // go with its stages. Every move shows its warning: the pose, the fists glowing,
 // and a mark on the floor where it will land. When it is hurt it flashes;
 // beaten, it sinks into its lava.
+//
+// Each stage also changes how it looks. Crossing into one, the sim puts it in
+// 'morph' for its BossDef.morph seconds (nothing hurts it then), and each boss
+// changes its own way, its `form` switching to the new look at the height of it
+// (MORPH_SWITCH), hidden by what it is doing then:
+//   SLAB FOUNDRY - drops to one knee in its pit; pillars of lava burst up round it
+//                  and pour over it until it glows white-hot, molten and untouchable;
+//                  it rises reforged (its vents blasting fire open, or its core plate
+//                  torn off and flung away) and the pillars crash back into the pit.
+//   STORMWING    - climbs, wraps its wings round itself and spins inside a storm cloud
+//                  that closes round it while lightning pours into it from the sky;
+//                  the cloud blows apart and it bursts out, wings flung wide.
+//   THE CARILLON - strikes the hour: a clock dial spreads across the floor round it and
+//                  counts off twelve, its hands and gears race, the bell swings, and it
+//                  turns once on its plinth; its cap or its belfry shutters burst off.
+//   TIDECALLER   - coils down low as a waterspout rises from its pool and swallows it;
+//                  the spout collapses in a fall of water round it, reared up anew.
+// (The poses are partAt's; the rest is drawn here and in each model's own file.)
 
 const FLASH = 0.09; // seconds it flashes white when hit
 const HOT = 0xff5a1a, WARN = 0xff3a1e, LAVA = 0xff8a2a;
+/** Seconds a client holds the old look waiting for the change to begin (the host starts it once a dive is over), before easing over anyway. */
+const HOLD_LOOK = 6;
+const CHAR = 0x1c1412; // the FOUNDRY's iron, burnt black in its last stage
+const CHAR_COLOR = new THREE.Color(CHAR);
+const VIOLET_ARC = new THREE.Color(0xe0c8ff); // the STORMWING's lightning in its last stage
+const WHITE_HOT = new THREE.Color(0xfff4d8); // the FOUNDRY at the height of its reforging
+/** The FOUNDRY's lava pillars as it is reforged: how many, how far out (m) and how high they burst (m). */
+const PILLARS = 7, PILLAR_RING = 6.5, PILLAR_HEIGHT = 13;
 
 /** A flat ring on the floor, radius 1 (scale it). */
 function floorRing(inner: number, color: number): THREE.Mesh {
@@ -55,6 +81,23 @@ export class BossView {
   /** THE CARILLON's and the TIDECALLER's own crafted models (carillonModel.ts, tidecallerModel.ts). */
   private custom: CustomBossModel | null = null;
   private seed = 1;
+  /** Its look, from 0 to its last stage, easing after b.stage (-1 until the first update, which snaps to it). */
+  private form = -1;
+  private lastStage = -1;
+  /** Seconds the old look has been held, waiting for it to start changing form. */
+  private held = 0;
+  /** The FOUNDRY's heat while it is reforged (0..1): white-hot at the switch. */
+  private molten = 0;
+  /** The FOUNDRY's extras, shown by stage: molten seams, slag horns, a crown of fire, embers; and for its reforging: */
+  private forge: {
+    seams: { mesh: THREE.Mesh; from: number }[]; horns: THREE.Mesh[]; crown: THREE.Mesh[]; embers: THREE.Mesh[]; eyes: THREE.MeshBasicMaterial[];
+    /** Pillars of lava bursting up round it (in the world, round where it stands). */
+    pillars: THREE.Mesh[];
+    /** Its core plate, torn off and flung away going into CORE (the part itself is gone at once). */
+    plate: THREE.Mesh;
+    /** Fire blasting up out of its shoulder vents as they burst open going into MELTDOWN. */
+    jets: THREE.Mesh[];
+  } | null = null;
 
   constructor(kind: BossId) {
     this.kind = kind;
@@ -76,13 +119,17 @@ export class BossView {
     });
     // Glowing eyes and molten seams, so it reads as alive from across the arena (the FOUNDRY: the STORMWING has its own).
     const head = this.storm || this.custom ? undefined : def.parts.find((p) => p.name === 'head');
+    const eyes: THREE.MeshBasicMaterial[] = [];
     if (head) {
       for (const sx of [-0.5, 0.5]) {
-        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.25, 0.1), new THREE.MeshBasicMaterial({ color: 0xffc04a }));
+        const mat = new THREE.MeshBasicMaterial({ color: 0xffc04a });
+        eyes.push(mat);
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.25, 0.1), mat);
         eye.position.set(sx, head.at[1] + 0.15, -(head.at[2] + head.size[2] / 2 + 0.05));
         this.body.add(eye);
       }
     }
+    if (kind === 'foundry') this.forge = this.buildForge(eyes);
     const torso = def.parts.find((p) => p.name === 'torso');
     if (torso) {
       for (const [x, y] of [[-1.9, 1], [1.7, -0.6], [-0.9, -1.3]]) {
@@ -98,6 +145,175 @@ export class BossView {
     this.group.add(this.body);
   }
 
+  /**
+   * The FOUNDRY's look by stage. MELTDOWN: molten seams split its arms, legs and head, and
+   * horns of slag push up from its shoulders. CORE: its iron chars black, the seams blaze
+   * white-hot, a crown of fire burns on its head and embers pour off it. Seams and horns
+   * hang on the part they crack, so they move with its arms.
+   */
+  private buildForge(eyes: THREE.MeshBasicMaterial[]): NonNullable<BossView['forge']> {
+    const def = BOSSES[this.kind];
+    const on = (name: string) => this.parts.find((p) => def.parts[p.index].name === name);
+    const seams: { mesh: THREE.Mesh; from: number }[] = [];
+    // A seam on the front face of a part, `u` and `v` across it (-0.5..0.5), turned by `tilt`.
+    const seam = (name: string, u: number, v: number, len: number, tilt: number, from: number) => {
+      const p = on(name);
+      if (!p) return;
+      const size = def.parts[p.index].size;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.16, len, 0.05), new THREE.MeshBasicMaterial({ color: LAVA }));
+      m.position.set(u * size[0], v * size[1], -(size[2] / 2 + 0.03));
+      m.rotation.z = tilt;
+      p.mesh.add(m);
+      seams.push({ mesh: m, from });
+    };
+    for (const s of [-1, 1]) {
+      const side = s < 0 ? 'L' : 'R';
+      seam('arm' + side, 0.15 * s, 0.2, 1.6, 0.4 * s, 1);
+      seam('arm' + side, -0.2 * s, -0.25, 1.1, -0.3 * s, 2);
+      seam('fist' + side, 0.1 * s, 0.1, 0.9, 0.7, 1);
+    }
+    seam('legs', -0.25, 0.1, 1.4, 0.3, 1);
+    seam('legs', 0.28, -0.1, 1.2, -0.4, 2);
+    seam('head', 0.3, 0.35, 0.7, 0.5, 1);
+    seam('torso', 0.05, 0.38, 1.0, 1.3, 2);
+    seam('torso', 0.38, 0.1, 1.3, -0.2, 2);
+    // Horns of slag, on its shoulders: cones that grow up out of the arm blocks.
+    const horns: THREE.Mesh[] = [];
+    for (const name of ['armL', 'armR']) {
+      const p = on(name);
+      if (!p) continue;
+      const size = def.parts[p.index].size, s = name === 'armL' ? -1 : 1;
+      for (const [dx, h, lean] of [[0, 1.6, 0.35], [0.45, 1.0, 0.7]] as const) {
+        const geo = new THREE.ConeGeometry(0.32, h, 5);
+        geo.translate(0, h / 2, 0);
+        const horn = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x2a1e1a, emissive: 0x5a1a04 }));
+        horn.position.set(dx * s, size[1] / 2, 0);
+        horn.rotation.z = -lean * s;
+        p.mesh.add(horn);
+        horns.push(horn);
+      }
+    }
+    // A crown of fire round the top of its head: blocks that flicker and lick upwards.
+    const crown: THREE.Mesh[] = [];
+    const head = on('head');
+    if (head) {
+      const size = def.parts[head.index].size;
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2;
+        const geo = new THREE.BoxGeometry(0.42, 1, 0.42);
+        geo.translate(0, 0.5, 0);
+        const f = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: i % 2 ? 0xffd04a : 0xff6a1a, transparent: true, opacity: 0.9, depthWrite: false }));
+        f.position.set(Math.cos(a) * size[0] * 0.42, size[1] / 2, Math.sin(a) * size[2] * 0.42);
+        head.mesh.add(f);
+        crown.push(f);
+      }
+    }
+    // Embers rising off it (positions set each frame).
+    const embers: THREE.Mesh[] = [];
+    for (let i = 0; i < 24; i++) {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.18), new THREE.MeshBasicMaterial({ color: i % 3 ? 0xff8a2a : 0xffe08a }));
+      this.body.add(e);
+      embers.push(e);
+    }
+    // Its reforging: pillars of lava, the plate it tears off, fire out of its vents.
+    const pillars: THREE.Mesh[] = [];
+    for (let i = 0; i < PILLARS; i++) {
+      const geo = new THREE.CylinderGeometry(0.7, 1.3, 1, 10, 1, true);
+      geo.translate(0, 0.5, 0);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: i % 2 ? LAVA : 0xffb04a, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }));
+      m.visible = false;
+      this.world.add(m);
+      pillars.push(m);
+    }
+    const plateDef = def.parts.find((q) => q.name === 'plate')!;
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(...plateDef.size), new THREE.MeshLambertMaterial({ color: plateDef.color, emissive: 0x3a1004 }));
+    plate.visible = false;
+    this.body.add(plate);
+    const jets: THREE.Mesh[] = [];
+    for (const name of ['ventL', 'ventR']) {
+      const v = def.parts.find((q) => q.name === name)!;
+      const geo = new THREE.ConeGeometry(0.75, 1, 8, 1, true);
+      geo.rotateX(Math.PI); // (wide at the top, flaring out of the vent)
+      geo.translate(0, 0.5, 0);
+      const jet = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffc04a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+      jet.position.set(v.at[0], v.at[1] + v.size[1] / 2, -v.at[2]);
+      jet.visible = false;
+      this.body.add(jet);
+      jets.push(jet);
+    }
+    return { seams, horns, crown, embers, eyes, pillars, plate, jets };
+  }
+
+  /**
+   * The FOUNDRY being reforged (`k`: how far through, 0..1). Down on one knee (partAt plants its fists),
+   * shuddering; pillars of lava burst up round it and its iron heats to white, molten and untouchable;
+   * at the switch it rises in its new form, the stage tears open (MELTDOWN: fire blasts out of its vents;
+   * CORE: the plate over its core is flung away), the pillars crash back into the pit and it cools.
+   */
+  private forgeMorph(f: NonNullable<BossView['forge']>, b: Boss, k: number, time: number): number {
+    const def = BOSSES[b.kind], { gather: g, release: r } = morphPhases(k);
+    const after = k >= MORPH_SWITCH ? (k - MORPH_SWITCH) / (1 - MORPH_SWITCH) : -1; // (0..1 after the switch)
+    // Kneeling, then rising up straight and throwing its chest out.
+    this.body.position.y -= 1.3 * g;
+    this.body.rotation.x = 0.28 * g - 0.12 * r;
+    const shake = 0.12 * g * (0.4 + k * 1.2);
+    this.body.position.x = shake * Math.sin(time * 61);
+    this.body.position.z = shake * Math.cos(time * 53);
+    // Pillars of lava round it: bursting up one after another, then all crashing down after the switch.
+    f.pillars.forEach((m, i) => {
+      const up = Math.max(0, Math.min(1, (k - 0.05 - i * 0.035) / 0.15));
+      const down = after < 0 ? 1 : Math.max(0, 1 - after * 3);
+      const h = PILLAR_HEIGHT * up * up * down * (0.85 + 0.15 * Math.sin(time * 7 + i));
+      m.visible = h > 0.05;
+      const a = (i / PILLARS) * Math.PI * 2 + 0.3;
+      m.position.set(b.pos.x + Math.cos(a) * PILLAR_RING, def.arena.floor - 1, b.pos.z + Math.sin(a) * PILLAR_RING);
+      m.scale.set(1 + (1 - down) * 1.5, h, 1 + (1 - down) * 1.5); // (spreading as it falls)
+    });
+    // Its vents burst open with fire (into MELTDOWN), or the plate over its core is torn off and flung away (into CORE).
+    for (const j of f.jets) {
+      const blast = b.stage === 1 && after >= 0 ? Math.sin(Math.min(1, after * 1.4) * Math.PI) : 0;
+      j.visible = blast > 0.02;
+      j.scale.set(1 + blast * 0.4, 7 * blast * (0.85 + 0.15 * Math.sin(time * 23)), 1 + blast * 0.4);
+    }
+    const plateDef = def.parts.find((q) => q.name === 'plate')!;
+    f.plate.visible = b.stage === 2 && k < 0.95;
+    if (f.plate.visible) {
+      const t = after < 0 ? 0 : after * BOSSES[b.kind].morph * (1 - MORPH_SWITCH); // seconds since it was torn off
+      const [px, py, pz] = plateDef.at;
+      f.plate.position.set(px + t * 1.5, py + t * 7 - 4.9 * t * t, -(pz + t * 9));
+      f.plate.rotation.set(t * 7, t * 2, after < 0 ? 0.04 * Math.sin(time * 40) : t * 3); // (rattling before it goes)
+    }
+    // Its heat: rising to white-hot through the gathering, cooling back after.
+    return k < MORPH_SWITCH ? (k / MORPH_SWITCH) ** 1.5 : Math.max(0, 1 - (k - MORPH_SWITCH) / 0.3); // (cooling fast once it has risen)
+  }
+
+  /** The FOUNDRY, as far into its stages' looks as `form` says. */
+  private updateForge(f: NonNullable<BossView['forge']>, time: number): void {
+    const melt = formIn(this.form, 1), core = formIn(this.form, 2);
+    const hot = new THREE.Color(LAVA).lerp(new THREE.Color(0xfff0c0), core);
+    for (const s of f.seams) {
+      const k = formIn(this.form, s.from);
+      s.mesh.visible = k > 0.01;
+      s.mesh.scale.set(1, k, 1);
+      (s.mesh.material as THREE.MeshBasicMaterial).color.copy(hot).multiplyScalar(0.85 + 0.15 * Math.sin(time * 7 + s.mesh.id));
+    }
+    for (const h of f.horns) { h.visible = melt > 0.01; h.scale.set(1, melt, 1); }
+    for (const [i, c] of f.crown.entries()) {
+      c.visible = core > 0.01;
+      c.scale.set(1, core * (0.9 + 0.7 * Math.abs(Math.sin(time * 9 + i * 1.7))), 1);
+    }
+    for (const m of f.eyes) m.color.setHex(0xffc04a).lerp(new THREE.Color(0xffffff), core);
+    // Embers: a few off its vents in MELTDOWN, a stream of them at its CORE.
+    const count = Math.round(f.embers.length * (melt * 0.35 + core * 0.65));
+    f.embers.forEach((e, i) => {
+      e.visible = i < count;
+      if (!e.visible) return;
+      const k = (time * 0.45 + i * 0.137) % 1;
+      e.position.set(Math.sin(i * 2.4) * 3 + Math.sin(time + i) * 0.4 * k, 6.5 + k * 7, Math.cos(i * 1.9) * 1.6);
+      e.scale.setScalar(1 - k);
+    });
+  }
+
   /** `look`: where the nearest player is, for a boss whose eyes follow them. */
   update(b: Boss, time: number, dt: number, look?: Vec3): void {
     const def = BOSSES[b.kind];
@@ -106,12 +322,30 @@ export class BossView {
     if (this.lastHp >= 0 && b.hp < this.lastHp) this.flash = FLASH;
     this.lastHp = b.hp;
     this.flash = Math.max(0, this.flash - dt);
+    // Its look follows its stage: snapped to it on the first frame (a fight joined late); after that it
+    // changes while it is changing form, and the old look is held until then.
+    // (It switches over in a moment at MORPH_SWITCH, when each boss's own change hides it best.)
+    const morphing = b.attack === 'morph', mk = morphK(b);
+    if (this.form < 0) this.form = b.stage - (morphing && mk < MORPH_SWITCH ? 1 : 0);
+    if (morphing) {
+      const k = Math.max(0, Math.min(1, (mk - MORPH_SWITCH + 0.03) / 0.06));
+      this.form = Math.max(this.form, b.stage - 1 + k);
+      this.held = 0;
+    } else {
+      if (this.form < b.stage && (this.held += dt) < HOLD_LOOK) { /* (waiting for it to start changing) */ }
+      else this.form += Math.sign(b.stage - this.form) * Math.min(Math.abs(b.stage - this.form), dt);
+    }
 
-    const moving = b.attack !== 'idle' && b.attack !== 'recover' && b.attack !== 'down' && b.attack !== 'swoop';
-    const warning = moving ? Math.min(1, b.attackT / windupOf(b.kind, b.attack as Exclude<typeof b.attack, 'idle' | 'recover' | 'down' | 'swoop'>)) : 0;
+    const moving = b.attack !== 'idle' && b.attack !== 'recover' && b.attack !== 'down' && b.attack !== 'swoop' && !morphing;
+    const warning = moving ? Math.min(1, b.attackT / windupOf(b.kind, b.attack as Exclude<typeof b.attack, 'idle' | 'recover' | 'down' | 'swoop' | 'morph'>)) : 0;
     const pulse = 0.5 + 0.5 * Math.sin(time * 18);
     if (this.storm) this.updateStorm(this.storm, b, time, warning);
-    this.custom?.update(b, time, warning, this.flash > 0, look);
+    this.custom?.update(b, time, warning, this.flash > 0, this.form, look);
+    if (this.forge) this.updateForge(this.forge, time);
+    // (the FOUNDRY's pose for its reforging is set below, after its breathing)
+    const charred = this.forge ? formIn(this.form, 2) * 0.75 : 0, glowing = this.forge ? formIn(this.form, 1) : 0;
+    // Being reforged, it is molten: white-hot at the height of it (forgeMorph says how hot, set last frame).
+    const molten = this.molten;
     for (const p of this.parts) {
       const part = def.parts[p.index];
       p.mesh.visible = partShown(part, b.stage);
@@ -128,7 +362,10 @@ export class BossView {
         const heat = hand ? warning * (0.6 + 0.4 * pulse) * (part.name.startsWith('fist') ? 1 : 0.5) : 0;
         // (red-hot for the FOUNDRY, crackling blue-white for the STORMWING)
         const [r, g, bl] = def.flight ? [heat * 0.35, heat * 0.7, heat] : [heat, heat * 0.25, 0];
-        p.mat.emissive.setRGB(this.flash > 0 ? 0.9 : r, this.flash > 0 ? 0.9 : g, this.flash > 0 ? 0.9 : bl);
+        // (the FOUNDRY in its later stages: iron glowing dull red from inside, then burnt black)
+        const ember = glowing * (0.1 + 0.04 * Math.sin(time * 2 + p.index));
+        p.mat.color.copy(p.base).lerp(CHAR_COLOR, charred).lerp(WHITE_HOT, molten);
+        p.mat.emissive.setRGB(this.flash > 0 ? 0.9 : r + ember + molten * 0.9, this.flash > 0 ? 0.9 : g + ember * 0.2 + molten * 0.55, this.flash > 0 ? 0.9 : bl + molten * 0.2);
       } else {
         // Glowing parts throb; the exposed core in its last stage throbs hard.
         const throb = part.name === 'core' && b.stage >= 2 ? 0.7 + 0.5 * Math.sin(time * 9) : 0.85 + 0.15 * Math.sin(time * 3 + p.index);
@@ -158,6 +395,14 @@ export class BossView {
       // Breathing, and a lean forward while its fists rest on the floor.
       this.body.position.y = Math.sin(time * (1.6 + b.stage * 0.6)) * 0.08;
       this.body.rotation.x = b.attack === 'recover' ? -0.12 : 0;
+    }
+    this.body.position.x = this.body.position.z = 0;
+    this.molten = 0;
+    if (this.forge) {
+      for (const m of this.forge.pillars) m.visible = false;
+      for (const m of this.forge.jets) m.visible = false;
+      this.forge.plate.visible = false;
+      if (morphing) this.molten = this.forgeMorph(this.forge, b, mk, time);
     }
     this.drawHazards(b, time);
   }
@@ -192,6 +437,11 @@ export class BossView {
     m.pose.position.y = flying ? -Math.sin(time * rate) * 0.18 : 0;
     m.head.rotation.set(0.12 * Math.sin(time * 1.3) + (warning > 0 ? -0.25 * warning : 0), 0.15 * Math.sin(time * 0.7), 0);
     m.tail.rotation.set(0.08 * Math.sin(time * rate + 1), 0.12 * Math.sin(time * 1.1), 0);
+    // Its stages: a thundercloud, then the eye of a violet storm.
+    const cloud = formIn(this.form, 1), eye = formIn(this.form, 2);
+    transformStorm(m, cloud, eye, time);
+    // Changing form: into its storm cloud and out again (stormwingModel.ts).
+    morphStorm(m, b.attack === 'morph' ? morphK(b) : -1, b.stage, time, () => ((this.seed = (this.seed * 16807) % 2147483647) / 2147483647));
     // Hit: a white flash. Winding up: its charge flares.
     const f = this.flash > 0 ? 0.85 : 0;
     for (const mat of m.lit) {
@@ -200,15 +450,15 @@ export class BossView {
     }
     const flare = 0.75 + 0.25 * Math.sin(time * 6) + warning * 0.8 * (0.6 + 0.4 * Math.sin(time * 30));
     for (const mat of m.glow) {
-      // (each glow keeps its own hue: charge cyan, eyes white, the eye halo deep blue)
-      const own = (mat.userData.own ??= mat.color.getHex()) as number;
-      mat.color.setHex(own).multiplyScalar(this.flash > 0 ? 1.6 : flare);
+      // (each glow keeps its own hue: charge cyan, eyes white, the eye halo deep blue; turned by its stage in transformStorm)
+      mat.color.setHex(mat.userData.tint as number).multiplyScalar(this.flash > 0 ? 1.6 : flare * (1 + cloud * 0.15));
     }
     m.heart.visible = b.stage >= 2;
     m.heart.rotation.y = time * 1.5;
     m.heart.scale.setScalar(1 + 0.15 * Math.sin(time * 9));
     // Lightning over its back: always a flicker in its later stages, a storm of it as an attack comes.
-    const crackle = b.attack === 'down' ? 0 : Math.max(warning, b.stage >= 1 ? 0.25 : 0.08);
+    const crackle = b.attack === 'down' ? 0 : Math.max(warning, 0.08 + cloud * 0.17 + eye * 0.25);
+    (m.arcs.material as THREE.LineBasicMaterial).color.setHex(0xd8f8ff).lerp(VIOLET_ARC, eye);
     drawArcs(m, crackle, () => ((this.seed = (this.seed * 16807) % 2147483647) / 2147483647));
   }
 

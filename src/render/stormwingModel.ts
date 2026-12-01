@@ -8,6 +8,16 @@ import * as THREE from 'three';
 // feather tips and spines, and lightning flickers between its wingtips, building
 // up whenever it is about to strike.
 //
+// Its stages change it (`transformStorm`). THUNDERHEAD: its crest and the spines
+// down its back grow long and charged, and its feathers go dark as a thundercloud.
+// EYE OF THE STORM: the storm turns violet, its eyes burn, the plates of its breast
+// part round its heart, and a ring of storm-shards wheels round it.
+//
+// It changes into each stage inside a storm (`morphStorm`): it climbs, wraps its
+// wings round itself and spins while a cloud closes in round it and lightning
+// strikes down into it from the sky; then the cloud blows apart and it bursts out,
+// wings flung wide (the poses are partAt's).
+//
 // Measurements are in its own frame as three sees it: x to its right, y up, and
 // -z forward (its beak points down -z). The middle of its body is the origin, as
 // the sim's Boss.pos is. The hit boxes (BossDef.parts in config/boss.ts) are what
@@ -49,11 +59,19 @@ export interface StormwingModel {
   arcs: THREE.LineSegments;
   /** The wingtips in the root's frame, for the arcs. */
   tips: [THREE.Object3D, THREE.Object3D];
+  /** What its stages change: the spines and crest that grow, the breast plates that part, the shards that wheel round it. */
+  spines: THREE.Object3D[];
+  plates: THREE.Mesh[];
+  shards: THREE.Group;
+  /** Changing form: the storm cloud that closes round it, and the lightning striking down into it. */
+  cocoon: THREE.Group;
+  strikes: THREE.LineSegments;
 }
 
 export function buildStormwing(): StormwingModel {
   const lit: THREE.MeshLambertMaterial[] = [];
   const glow: THREE.MeshBasicMaterial[] = [];
+  const spines: THREE.Object3D[] = [], plates: THREE.Mesh[] = [];
   // (Each lit material keeps a faint glow of its own in `userData.base`, so the bird reads against a dark sky from below.)
   const litMat = (color: number) => {
     const m = new THREE.MeshLambertMaterial({ color, emissive: 0x000000 });
@@ -96,7 +114,9 @@ export function buildStormwing(): StormwingModel {
     // Overlapping armour plates down the breast.
     const p = box(1.9 - i * 0.2, 0.32, 0.5, M.plate, 0, 0.45 - i * 0.38, -1.95 + i * 0.18);
     p.rotation.x = 0.35;
+    p.userData.x = 0;
     body.add(p);
+    plates.push(p);
   }
   for (const s of [-1, 1]) {
     // Heavy shoulders where the wings join.
@@ -110,6 +130,7 @@ export function buildStormwing(): StormwingModel {
     sp.position.set(0, 0.92, -1.1 + i * 0.6);
     sp.rotation.x = 0.75; // raked back
     body.add(sp);
+    spines.push(sp);
   }
   // Its heart (the last stage's weak spot): a storm-crystal in the breast, bared when the plates part.
   const heartGeo = new THREE.OctahedronGeometry(0.62);
@@ -140,6 +161,7 @@ export function buildStormwing(): StormwingModel {
     sp.position.set(i * 0.25, 0.6, 0.25);
     sp.rotation.set(1.15, 0, i * -0.22);
     head.add(sp);
+    spines.push(sp);
     const tip = spike(0.07, 0.35, M.charge);
     tip.position.set(0, len, 0);
     sp.add(tip);
@@ -252,10 +274,128 @@ export function buildStormwing(): StormwingModel {
   arcs.frustumCulled = false;
   root.add(arcs);
 
-  return { root, pose, wings, head, tail, heart, lit, glow, arcs, tips: [tips[0], tips[1]] };
+  // ---- storm-shards: crystals of charge that wheel round it in its last stage
+  const shards = new THREE.Group();
+  shards.visible = false;
+  root.add(shards);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.32 + (i % 3) * 0.1), glowMat(0xd8c8ff));
+    c.scale.y = 1.8;
+    c.position.set(Math.cos(a) * 7.5, (i % 2 ? 0.8 : -0.6), Math.sin(a) * 7.5);
+    shards.add(c);
+  }
+
+  // ---- changing form: a storm cloud of tumbling blocks, and bolts from the sky
+  const cocoon = new THREE.Group();
+  cocoon.visible = false;
+  root.add(cocoon);
+  for (let i = 0; i < COCOON; i++) {
+    const s = 1.4 + ((i * 37) % 10) * 0.12;
+    const c = new THREE.Mesh(new THREE.BoxGeometry(s, s * 0.7, s), new THREE.MeshLambertMaterial({ color: i % 3 ? 0x2a3048 : 0x3c4460, emissive: 0x0a0c18, transparent: true, opacity: 0.92 }));
+    // (spread over a sphere: a golden-angle spiral)
+    const y = 1 - (2 * (i + 0.5)) / COCOON, r = Math.sqrt(1 - y * y), a = i * 2.39996;
+    c.userData.dir = new THREE.Vector3(Math.cos(a) * r, y * 0.8, Math.sin(a) * r);
+    c.rotation.set(i, i * 2, 0);
+    cocoon.add(c);
+  }
+  const strikeGeo = new THREE.BufferGeometry();
+  strikeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STRIKES * STRIKE_POINTS * 2 * 3), 3));
+  const strikes = new THREE.LineSegments(strikeGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 }));
+  strikes.frustumCulled = false;
+  strikes.visible = false;
+  root.add(strikes);
+
+  return { root, pose, wings, head, tail, heart, lit, glow, arcs, tips: [tips[0], tips[1]], spines, plates, shards, cocoon, strikes };
 }
 
 const ARC_POINTS = 9;
+/** Changing form: blocks in its storm cloud, bolts striking down into it at once and the points in each. */
+const COCOON = 56, STRIKES = 3, STRIKE_POINTS = 10;
+/** The cloud's radius (m) closed round it, and how far it blows out. */
+const COCOON_IN = 4.6, COCOON_OUT = 26;
+
+/**
+ * Changing form (`k`: 0..1 through it, below 0 when it is not): it climbs and spins inside a storm cloud
+ * that closes round it while lightning strikes down into it (cyan going into THUNDERHEAD, violet into EYE
+ * OF THE STORM); just after the switch the cloud blows outward and fades and it is facing you again.
+ */
+export function morphStorm(m: StormwingModel, k: number, stage: number, time: number, rand: () => number): void {
+  m.cocoon.visible = m.strikes.visible = false;
+  m.pose.rotation.y = 0;
+  if (k < 0) return;
+  const close = Math.min(1, k / 0.3), sw = 0.5, blow = k < sw ? 0 : Math.min(1, (k - sw) / 0.3);
+  const ease = (v: number) => v * v * (3 - 2 * v);
+  // Climbing into it and spinning, three turns, slowing to face front again by the switch.
+  const turn = ease(Math.min(1, k / sw));
+  m.pose.rotation.y = turn * Math.PI * 6;
+  m.pose.position.y += 3.5 * Math.sin(Math.min(1, k / sw) * Math.PI * 0.5) * (1 - blow);
+  // The cloud: in from far round it, churning; then blown apart.
+  m.cocoon.visible = blow < 1;
+  const radius = blow > 0 ? COCOON_IN + (COCOON_OUT - COCOON_IN) * ease(blow) : COCOON_OUT - (COCOON_OUT - COCOON_IN) * ease(close);
+  m.cocoon.rotation.y = -time * (1.5 + close * 2.5);
+  m.cocoon.position.y = m.pose.position.y;
+  m.cocoon.children.forEach((c, i) => {
+    const d = c.userData.dir as THREE.Vector3, wob = 1 + 0.08 * Math.sin(time * 5 + i);
+    c.position.copy(d).multiplyScalar(radius * wob);
+    c.rotation.x += 0.03; c.rotation.z += 0.02;
+    const mat = (c as THREE.Mesh).material as THREE.MeshLambertMaterial;
+    mat.opacity = 0.92 * Math.min(close * 1.5, 1) * (1 - blow);
+    // (lit from within by the lightning: brighter as it is struck)
+    const lit = k < sw && rand() < 0.15 ? 0.35 : 0;
+    mat.emissive.setRGB(0.04 + lit * (stage >= 2 ? 0.8 : 0.5), 0.05 + lit * (stage >= 2 ? 0.6 : 0.9), 0.09 + lit);
+  });
+  // Lightning striking down into it from the sky, more of it as the cloud closes; one great bolt at the switch.
+  const pour = k > 0.12 && k < sw + 0.03;
+  m.strikes.visible = pour && rand() < 0.45 + 0.5 * close;
+  if (!m.strikes.visible) return;
+  (m.strikes.material as THREE.LineBasicMaterial).color.setHex(stage >= 2 ? 0xe0c8ff : 0xd8f8ff);
+  const pos = m.strikes.geometry.getAttribute('position') as THREE.BufferAttribute;
+  let n = 0;
+  const bolts = k > sw - 0.06 ? STRIKES : 1 + Math.floor(rand() * STRIKES);
+  for (let s = 0; s < STRIKES; s++) {
+    let px = (rand() - 0.5) * 14, py = 32, pz = (rand() - 0.5) * 14;
+    for (let i = 1; i <= STRIKE_POINTS; i++) {
+      const f = i / STRIKE_POINTS, last = i === STRIKE_POINTS;
+      const tx = last ? 0 : px * (1 - f) + (rand() - 0.5) * 2.4, ty = 32 * (1 - f) + m.pose.position.y, tz = last ? 0 : pz * (1 - f) + (rand() - 0.5) * 2.4;
+      const on = s < bolts ? 1 : 0;
+      pos.setXYZ(n++, px * on, py * on, pz * on);
+      pos.setXYZ(n++, tx * on, ty * on, tz * on);
+      px = tx; py = ty; pz = tz;
+    }
+  }
+  pos.needsUpdate = true;
+}
+
+/** The colours its stages turn it: feathers dark as a thundercloud, then a storm gone violet. */
+const CLOUD = new THREE.Color(0x14182a), VIOLET = new THREE.Color(0xc8a8ff), BURN = new THREE.Color(0xff5ad8);
+
+/**
+ * Its look at this `form` (0..2, easing between stages): `cloud` (0..1) how far into
+ * THUNDERHEAD, `eye` how far into EYE OF THE STORM. Recolours its materials (each keeps its
+ * first colour in `userData.own`), grows its spines, parts its plates and wheels its shards.
+ */
+export function transformStorm(m: StormwingModel, cloud: number, eye: number, time: number): void {
+  for (const mat of m.lit) {
+    const own = (mat.userData.ownColor ??= mat.color.clone()) as THREE.Color;
+    mat.color.copy(own).lerp(CLOUD, cloud * 0.55);
+  }
+  for (const mat of m.glow) {
+    const hex = (mat.userData.own ??= mat.color.getHex()) as number;
+    // (the eyes burn magenta, everything else goes violet)
+    mat.userData.tint = new THREE.Color(hex).lerp(hex === PAL.eye ? BURN : VIOLET, eye).getHex();
+  }
+  for (const s of m.spines) s.scale.set(1 + cloud * 0.3, 1 + cloud * 0.7, 1 + cloud * 0.3);
+  m.plates.forEach((p, i) => {
+    // The breast plates part to the sides round its heart, alternately.
+    p.position.x = (i % 2 ? 1 : -1) * eye * 0.55;
+    p.rotation.z = (i % 2 ? -1 : 1) * eye * 0.4;
+  });
+  m.shards.visible = eye > 0.02;
+  m.shards.scale.setScalar(eye);
+  m.shards.rotation.y = time * 0.9;
+  m.shards.children.forEach((c, i) => { c.rotation.y = time * 3 + i; c.position.y = Math.sin(time * 2 + i) * 0.9; });
+}
 
 /**
  * Lightning: two jagged arcs from each wingtip curving in over its back (a new shape every

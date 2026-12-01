@@ -237,6 +237,10 @@ kbd { font: bold 11px var(--mono); background: var(--paper); color: var(--ink); 
 .scores.boss .bossbar .hp i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; height: auto; background: linear-gradient(90deg, #ff4a1a, #ffb02a); transition: width 0.15s; }
 .scores.boss .bossbar .hp s { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--paper); }
 .scores.boss .bossbar.down .hp i { width: 0; }
+/* Changing form: nothing hurts it, so its bar turns to a pale, shimmering shield. */
+.scores.boss .bossbar.shield .hp { border-color: #d8f4ff; box-shadow: 0 0 8px #9ae8ff; }
+.scores.boss .bossbar.shield .hp i { background: linear-gradient(90deg, #9ae8ff, #ffffff, #9ae8ff); background-size: 200% 100%; animation: bossShield 0.6s linear infinite; }
+@keyframes bossShield { from { background-position: 0 0; } to { background-position: 200% 0; } }
 .banner { position: absolute; left: 0; right: 0; top: 17%; text-align: center; font: 54px/1.05 var(--display); letter-spacing: 4px; text-shadow: 4px 4px 0 #000; }
 .banner small { display: block; font: bold 15px var(--mono); letter-spacing: 2px; margin: 8px 0; opacity: 0.9; }
 .banner .count { display: block; font-size: 150px; color: var(--accent); }
