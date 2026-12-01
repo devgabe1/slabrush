@@ -5,7 +5,7 @@ import { Rng } from '../core/rng';
 import { v3, vadd, vcopy, vcross, vdot, vlen, vma, vnorm, vscale, vset, vsub, type Vec3 } from '../core/vec';
 import type { BotLevel } from '../config/bots';
 import { BOSS, REVIVE, type BossId } from '../config/boss';
-import { bossCentre, bossParts, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
+import { bossCentre, bossParts, bossShielded, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
 import { botCanUse, botHurt, botThink, makeBrain } from './bot';
 import { navFor } from './nav';
 import { burning, playSolids, type BotKind, type MapDef } from './map';
@@ -171,6 +171,8 @@ export class GameSim {
   private spawners: { timer: number; pickupId: number }[] = [];
   /** BOSS rooms: the giant everyone is fighting (null in every other mode). */
   boss: Boss | null = null;
+  /** The tick a shot last glanced off the boss's shield (one spark a tick). */
+  private shieldSpark = -1;
   /** BOSS rooms: tick until which each player's JETHAMMER cannot hit the boss again (one hit per pass). */
   private bossJetUntil = new Map<number, number>();
 
@@ -1642,11 +1644,18 @@ export class GameSim {
   /**
    * The boss takes `dmg` times `mult` (a weak spot's multiplier). Bots hit it as
    * hard as their skill says, as they would a player. Crossing a stage's line
-   * starts that stage; at zero it is beaten.
+   * starts that stage, and it changes form (bossShielded: nothing hurts it until
+   * that is over, so one big volley cannot carry it through a stage); at zero it is beaten.
    */
   private hurtBoss(dmg: number, attacker: number, at: Vec3, mult = 1, weak = mult > 1): void {
     const b = this.boss;
     if (!b || b.hp <= 0 || dmg <= 0) return;
+    if (bossShielded(b)) {
+      // (a glance off its shield; once a tick is plenty, for beams and fire that hurt every tick)
+      if (this.shieldSpark !== this.tick) this.events.push({ t: 'impact', pos: vcopy(at), normal: v3(0, 1, 0) });
+      this.shieldSpark = this.tick;
+      return;
+    }
     const by = this.getPlayer(attacker);
     if (by?.brain) dmg *= by.brain.skill.dealt;
     dmg = Math.round(dmg * mult);
@@ -1656,6 +1665,7 @@ export class GameSim {
     const stage = bossStage(b);
     if (stage > b.stage && b.hp > 0) {
       b.stage = stage;
+      b.morphDue = true;
       this.events.push({ t: 'boss', kind: 'stage', pos: bossCentre(b), stage });
       if (this.rules.downed) this.reviveAll(); // a new stage: the team is whole again
     }

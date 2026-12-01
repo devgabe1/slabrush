@@ -387,6 +387,11 @@ export const BOSS = {
    * and sends it back at the boss carrying this many times the damage it would have done.
    */
   reflect: 3,
+  /**
+   * A new stage: it stops what it is doing and changes form for this many seconds, and nothing
+   * hurts it until it is done (it starts as soon as it can: a dive or a dive under water finishes first).
+   */
+  morph: 2.6,
 };
 
 /**

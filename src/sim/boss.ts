@@ -1,4 +1,4 @@
-import { BOSSES, BOSS_MOVES, bossHp, bossRate, type BossId, type BossMove, type BossPart, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
+import { BOSS, BOSSES, BOSS_MOVES, bossHp, bossRate, type BossId, type BossMove, type BossPart, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
 import { DT, PLAYER } from '../config/game';
 import { v3, vcopy, type Vec3 } from '../core/vec';
 import type { Rng } from '../core/rng';
@@ -25,14 +25,14 @@ import type { Player, SimEvent } from './types';
 //   TIDECALLER   - a sea serpent that dives and resurfaces in its pools (unhittable under water): bites down
 //                  a marked lane, spits, raises geysers, floods the floor with the tide, whirlpools
 
-/** What it is doing: one of its moves (the warning pose, then it lets go), 'swoop' down a dive's lane, 'recover' after a slam or a dive, 'idle' between moves, 'down' when beaten. */
 /**
  * What it is doing: one of its moves (the warning pose, then it lets go), 'swoop' down a dive's lane,
  * 'recover' after a slam, a dive or a bite, 'submerge' (a swimmer, under water) and 'emerge' (coming up:
- * bubbles mark where), 'idle' between moves, 'down' when beaten.
+ * bubbles mark where), 'idle' between moves, 'morph' changing form into a new stage (nothing hurts it),
+ * 'down' when beaten.
  */
-export type BossAttack = 'idle' | BossMove | 'swoop' | 'recover' | 'submerge' | 'emerge' | 'down';
-export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoop', 'recover', 'submerge', 'emerge', 'down'];
+export type BossAttack = 'idle' | BossMove | 'swoop' | 'recover' | 'submerge' | 'emerge' | 'morph' | 'down';
+export const BOSS_ATTACKS: readonly BossAttack[] = ['idle', ...BOSS_MOVES, 'swoop', 'recover', 'submerge', 'emerge', 'morph', 'down'];
 
 /**
  * Something the boss set loose. Harmless while `t < warn` (only its mark shows),
@@ -121,6 +121,8 @@ export interface Boss {
   /** A swimmer: which of its pools it is in, and seconds it has been up in it. */
   pool?: number;
   poolT?: number;
+  /** It has crossed into a new stage and changes form as soon as it can ('morph'); nothing hurts it meanwhile. */
+  morphDue?: boolean;
   /** The TIDECALLER's bite: how far its head lunges (m). */
   reach?: number;
 }
@@ -145,6 +147,11 @@ export function bossStage(b: Pick<Boss, 'kind' | 'hp' | 'maxHp'>): number {
 /** Is this part of its body there in this stage (armour falls off, vents open, its heart lies bare)? */
 export function partShown(part: BossPart, stage: number): boolean {
   return stage >= (part.from ?? 0) && stage <= (part.until ?? Infinity);
+}
+
+/** Can nothing hurt it right now: changing form, or about to? */
+export function bossShielded(b: Pick<Boss, 'attack' | 'morphDue'>): boolean {
+  return b.attack === 'morph' || !!b.morphDue;
 }
 
 /** How long a move's warning pose lasts. */
@@ -175,6 +182,13 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
       if (part.name === 'neck3') return [x, y + 0.6 * k, z - 0.8 * k];
       return [x, y, z];
     }
+    if (b.attack === 'morph') {
+      // Changing form: it rears up high, head thrown back.
+      const k = morphPose(b.attackT);
+      if (head) return [x, y + 1.6 * k, z - 1.2 * k];
+      if (part.name === 'neck3') return [x, y + 0.8 * k, z - 0.6 * k];
+      return [x, y, z];
+    }
     if (b.attack === 'recover') {
       const r = Math.max(6, b.reach ?? 10), ground = -b.pos.y;
       switch (part.name) {
@@ -191,8 +205,10 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
     // Wings: raised over its back to call lightning or wind, swept back in a dive, folded perched.
     const pose = (dx: number, dy: number, dz: number, k: number): [number, number, number] => [x * (1 - dx * k), y + dy * k, z + dz * k];
     const k = b.attack === 'swoop' || b.attack === 'recover' || b.attack === 'idle' || b.attack === 'down' ? 1
+      : b.attack === 'morph' ? morphPose(b.attackT)
       : Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
     switch (b.attack) {
+      case 'morph': return pose(0.1, 2.8, -0.6, k); // wings flung up high over its back
       case 'dive': case 'swoop': return pose(0.35, 0.3, -1.4, k);
       case 'recover': return pose(0.45, 0.6, -0.4, 1);
       case 'feathers': return pose(-0.1, 0.4, 1.2, k);
@@ -210,9 +226,10 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
   }
   if (b.attack === 'idle' || b.attack === 'down' || b.attack === 'swoop') return [x, y, z];
   // Into the pose over the first part of the warning, held until it lets go.
-  const k = Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
+  const k = b.attack === 'morph' ? morphPose(b.attackT) : Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
   const right = x > 0, a = fist ? 1 : 0.5; // an arm goes half as far as its fist
   switch (b.attack) {
+    case 'morph': return [x * (1 + 0.35 * a * k), y + 4 * a * k, z - 0.5 * a * k]; // fists raised high and wide: a roar
     case 'slam': return [x, y + 4.5 * a * k, z];
     case 'throw': return right ? [x - 0.6 * a * k, y + 5.5 * a * k, z - 1.6 * a * k] : [x, y, z]; // the right arm drawn back over its shoulder
     case 'wave': return [x, y - 1.2 * a * k, z + 3 * a * k]; // both hands scooping into the lava in front
@@ -222,6 +239,12 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
     case 'squeeze': return [x * (1 + 0.6 * a * k), y + 3 * a * k, z]; // arms spread wide
   }
   return [x, y, z];
+}
+
+/** Changing form: into its pose over the first quarter, held, and back out over the last. */
+function morphPose(t: number): number {
+  const k = Math.min(1, t / (BOSS.morph * 0.25), (BOSS.morph - t) / (BOSS.morph * 0.25));
+  return Math.max(0, k);
 }
 
 /**
@@ -423,6 +446,21 @@ export function bossStep(b: Boss, w: BossWorld): void {
     while (diff < -Math.PI) diff += Math.PI * 2;
     const step = def.turn * rate * DT * (b.attack === 'idle' || def.track ? 1 : 0.5); // (one that `track`s keeps its eyes on you, whatever it is doing)
     b.yaw += Math.max(-step, Math.min(step, diff));
+  }
+  // A new stage: as soon as it is free to (not mid-dive, not under water), it drops what it was doing,
+  // clears the floor of what it had set loose and changes form. Its tornado stays: that comes with the stage.
+  if (b.morphDue && b.attack !== 'swoop' && b.attack !== 'submerge' && b.attack !== 'emerge' && !b.hidden) {
+    b.morphDue = false;
+    b.attack = 'morph';
+    b.attackT = 0;
+    b.hazards = b.hazards.filter((h) => h.kind === 'tornado');
+  }
+  if (b.attack === 'morph') {
+    if ((b.attackT += DT) >= BOSS.morph) {
+      rest(b, w, rate);
+      if (def.swim) b.poolT = 0; // (a swimmer stays up a while longer after)
+    }
+    return;
   }
   if (def.flight) fly(b, rate);
   if (def.swim && swim(b, w)) return;

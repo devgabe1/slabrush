@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
-import { BOSSES, type BossId } from '../config/boss';
+import { BOSS, BOSSES, type BossId } from '../config/boss';
 import { cogAt, fromBossFrame, handAngles, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
 import { buildStormwing, drawArcs, transformStorm, type StormwingModel } from './stormwingModel';
 import { buildCarillon, formIn, type CustomBossModel } from './carillonModel';
@@ -13,16 +13,21 @@ import { buildTidecaller } from './tidecallerModel';
 // and a mark on the floor where it will land. When it is hurt it flashes;
 // beaten, it sinks into its lava.
 //
-// Each stage also changes how it looks (only the drawing: the hit boxes are the
-// same). Its `form` eases from one stage to the next over MORPH seconds, so the
-// new look grows in while it shudders, flashes and throws off a ring of light:
-// the FOUNDRY cracks open and chars black, the STORMWING's storm turns violet
+// Each stage also changes how it looks. Crossing into one, the sim puts it in
+// 'morph' for BOSS.morph seconds (nothing hurts it then), and this draws the change
+// from that: a shield closes round it, it rears up (the pose is partAt's), shudders
+// and glows hotter; at the peak it flashes, throws off a ring of light and its
+// `form` switches over to the new stage's look; then it settles and the shield
+// fades. The FOUNDRY cracks open and chars black, the STORMWING's storm turns violet
 // round it, THE CARILLON's face goes dark as midnight, the TIDECALLER glows like
 // something from the deep (each model's own file says how).
 
 const FLASH = 0.09; // seconds it flashes white when hit
 const HOT = 0xff5a1a, WARN = 0xff3a1e, LAVA = 0xff8a2a;
-const MORPH = 1.4; // seconds a change of stage takes to show: the shudder, and the new look growing in
+/** Changing form, as shares of BOSS.morph: the new look grows in between SWITCH_FROM and SWITCH_TO, the flash and ring at BURST. */
+const SWITCH_FROM = 0.38, SWITCH_TO = 0.62, BURST = 0.5;
+/** Seconds a client holds the old look waiting for the change to begin (the host starts it once a dive is over), before easing over anyway. */
+const HOLD_LOOK = 6;
 const CHAR = 0x1c1412; // the FOUNDRY's iron, burnt black in its last stage
 /** The colour of the ring of light each boss throws off as it changes. */
 const CHAR_COLOR = new THREE.Color(CHAR);
@@ -71,9 +76,13 @@ export class BossView {
   /** Its look, from 0 to its last stage, easing after b.stage (-1 until the first update, which snaps to it). */
   private form = -1;
   private lastStage = -1;
-  /** Seconds left of a change of stage, and the ring of light it throws off. */
-  private morph = 0;
+  /** Seconds the old look has been held, waiting for it to start changing form. */
+  private held = 0;
+  /** Whether this change of form has burst yet (its flash and ring of light). */
+  private burst = false;
   private morphRing: THREE.Mesh;
+  /** The shield round it while it changes: a shell of light, centred on its body and big enough to hold it. */
+  private shield: THREE.Group;
   /** The FOUNDRY's extras, shown by stage: molten seams, slag horns, a crown of fire, embers. */
   private forge: { seams: { mesh: THREE.Mesh; from: number }[]; horns: THREE.Mesh[]; crown: THREE.Mesh[]; embers: THREE.Mesh[]; eyes: THREE.MeshBasicMaterial[] } | null = null;
 
@@ -123,7 +132,27 @@ export class BossView {
     this.morphRing = wallRing(MORPH_COLOR[kind], 0.7);
     this.morphRing.visible = false;
     this.world.add(this.morphRing);
+    this.shield = this.buildShield(kind);
+    this.group.add(this.shield);
     this.group.add(this.body);
+  }
+
+  /** A shell of light round its whole body (its parts as they stand at rest): a faint skin and a brighter lattice. */
+  private buildShield(kind: BossId): THREE.Group {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of BOSSES[kind].parts) for (let i = 0; i < 3; i++) {
+      lo[i] = Math.min(lo[i], p.at[i] - p.size[i] / 2);
+      hi[i] = Math.max(hi[i], p.at[i] + p.size[i] / 2);
+    }
+    const g = new THREE.Group();
+    g.position.set((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2); // (three's -z is its forward)
+    const r = 0.5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.8 + 1;
+    const color = MORPH_COLOR[kind];
+    const skin = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    const lattice = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(r * 1.01, 1)), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false }));
+    g.add(skin, lattice);
+    g.visible = false;
+    return g;
   }
 
   /**
@@ -234,18 +263,25 @@ export class BossView {
     if (this.lastHp >= 0 && b.hp < this.lastHp) this.flash = FLASH;
     this.lastHp = b.hp;
     this.flash = Math.max(0, this.flash - dt);
-    // Its look follows its stage: snapped to it on the first frame (a fight joined late), eased after that.
-    if (this.form < 0) this.form = this.lastStage = b.stage;
-    if (b.stage !== this.lastStage) {
-      if (b.stage > this.lastStage) this.morph = MORPH;
-      this.lastStage = b.stage;
+    // Its look follows its stage: snapped to it on the first frame (a fight joined late); after that it
+    // changes while it is changing form, and the old look is held until then.
+    const morphing = b.attack === 'morph', mk = morphing ? Math.min(1, b.attackT / BOSS.morph) : 0;
+    if (this.form < 0) this.form = b.stage - (morphing && mk < SWITCH_TO ? 1 : 0);
+    if (morphing) {
+      const k = Math.max(0, Math.min(1, (mk - SWITCH_FROM) / (SWITCH_TO - SWITCH_FROM)));
+      this.form = Math.max(this.form, b.stage - 1 + k * k * (3 - 2 * k));
+      if (mk >= BURST && !this.burst) { this.burst = true; this.flash = FLASH * 2.5; }
+      this.held = 0;
+    } else {
+      this.burst = false;
+      if (this.form < b.stage && (this.held += dt) < HOLD_LOOK) { /* (waiting for it to start changing) */ }
+      else this.form += Math.sign(b.stage - this.form) * Math.min(Math.abs(b.stage - this.form), dt);
     }
-    this.form += Math.sign(b.stage - this.form) * Math.min(Math.abs(b.stage - this.form), dt / MORPH);
-    this.morph = Math.max(0, this.morph - dt);
-    if (this.morph > MORPH - 0.18) this.flash = Math.max(this.flash, 0.02); // (a bright flash as it starts to change)
 
-    const moving = b.attack !== 'idle' && b.attack !== 'recover' && b.attack !== 'down' && b.attack !== 'swoop';
-    const warning = moving ? Math.min(1, b.attackT / windupOf(b.kind, b.attack as Exclude<typeof b.attack, 'idle' | 'recover' | 'down' | 'swoop'>)) : 0;
+    const moving = b.attack !== 'idle' && b.attack !== 'recover' && b.attack !== 'down' && b.attack !== 'swoop' && !morphing;
+    // (changing form, its glow builds to the burst and dies away after: the same flare as an attack's warning)
+    const warning = morphing ? Math.max(0, Math.min(1, mk / BURST, (1 - mk) / (1 - BURST)))
+      : moving ? Math.min(1, b.attackT / windupOf(b.kind, b.attack as Exclude<typeof b.attack, 'idle' | 'recover' | 'down' | 'swoop' | 'morph'>)) : 0;
     const pulse = 0.5 + 0.5 * Math.sin(time * 18);
     if (this.storm) this.updateStorm(this.storm, b, time, warning);
     this.custom?.update(b, time, warning, this.flash > 0, this.form, look);
@@ -301,16 +337,30 @@ export class BossView {
       this.body.position.y = Math.sin(time * (1.6 + b.stage * 0.6)) * 0.08;
       this.body.rotation.x = b.attack === 'recover' ? -0.12 : 0;
     }
-    // Changing: it shudders, and a ring of light rushes out from it across the arena.
-    const k = this.morph > 0 ? 1 - this.morph / MORPH : 1;
-    const shake = this.morph > 0 ? 0.18 * (1 - k) : 0;
+    // Changing form: it shudders harder up to the burst, rises a little off the ground and swells
+    // as it does, then settles; a ring of light rushes out from the burst across the arena.
+    const up = warning * (morphing ? 1 : 0);
+    const shake = 0.22 * up;
     this.body.position.x = shake * Math.sin(time * 61);
     this.body.position.z = shake * Math.cos(time * 53);
-    this.morphRing.visible = this.morph > 0;
+    if (morphing && !def.flight) this.body.position.y += 0.6 * up;
+    this.body.scale.setScalar(1 + 0.06 * up * up);
+    const ringK = morphing ? (mk - BURST) / (1 - BURST) : -1;
+    this.morphRing.visible = ringK >= 0;
     if (this.morphRing.visible) {
       this.morphRing.position.set(b.pos.x, def.arena.floor, b.pos.z);
-      this.morphRing.scale.set(2 + k * 22, 6 * (1 - k) + 0.5, 2 + k * 22);
-      (this.morphRing.material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - k);
+      this.morphRing.scale.set(2 + ringK * 24, 7 * (1 - ringK) + 0.5, 2 + ringK * 24);
+      (this.morphRing.material as THREE.MeshBasicMaterial).opacity = 0.75 * (1 - ringK);
+    }
+    // The shield: snaps shut round it as it starts, shimmers and turns, fades as it settles.
+    const shieldK = morphing ? Math.min(1, mk / 0.08, (1 - mk) / 0.15) : 0;
+    this.shield.visible = shieldK > 0.01;
+    if (this.shield.visible) {
+      const [skin, lattice] = this.shield.children as [THREE.Mesh, THREE.LineSegments];
+      this.shield.rotation.y = time * 0.8;
+      this.shield.scale.setScalar((0.6 + 0.4 * shieldK) * (1 + 0.04 * Math.sin(time * 13)));
+      (skin.material as THREE.MeshBasicMaterial).opacity = shieldK * (0.12 + 0.08 * Math.sin(time * 9) + 0.25 * up);
+      (lattice.material as THREE.LineBasicMaterial).opacity = shieldK * (0.45 + 0.3 * Math.sin(time * 17));
     }
     this.drawHazards(b, time);
   }

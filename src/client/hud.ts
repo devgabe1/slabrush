@@ -406,7 +406,7 @@ export class Hud {
     const stage = b?.stage ?? 0;
     const notches = stages.map((x) => `<s style="left:${(x * 100).toFixed(1)}%"></s>`).join('');
     const pips = [0, ...stages].map((_, i) => `<u class="${i <= stage ? 'on' : ''}"></u>`).join('');
-    const scores = `<div class="bossbar ${b?.attack === 'down' ? 'down' : ''}"><span>${bossName}</span><em>${pips}</em>`
+    const scores = `<div class="bossbar ${b?.attack === 'down' ? 'down' : b?.attack === 'morph' ? 'shield' : ''}"><span>${bossName}</span><em>${pips}</em>`
       + `<div class="hp"><i style="width:${(left * 100).toFixed(1)}%"></i>${notches}</div></div>`;
     if (scores !== this.scoreSig) { this.scoreSig = scores; this.el.scores.innerHTML = scores; this.el.scores.className = 'scores boss'; }
 
