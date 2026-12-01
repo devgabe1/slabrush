@@ -475,11 +475,13 @@ for (const tm of TEAM_MAPS) {
       const sim = bossFight('stormwing', 1, 'hard', seed);
       const b = sim.boss!;
       b.stage = 1; b.hp = Math.floor(b.maxHp * 0.5);
-      brun(sim, 4, () => { calm(sim); return false; });
+      // (its hit points held in this stage: the bot's shots would carry it into the next, and changing form clears the bolt)
+      const hold = () => { b.hp = Math.max(b.hp, Math.floor(b.maxHp * 0.5)); };
+      brun(sim, 4, () => { calm(sim); hold(); return false; });
       (b as { attack: string }).attack = 'lightning'; b.attackT = 5;
       sim.step();
       b.hazards = b.hazards.filter((h) => h.kind !== 'bolt' || h === b.hazards.find((q) => q.kind === 'bolt')); // (one bolt)
-      brun(sim, 3, () => { calm(sim); for (const e of sim.events) { if (e.t === 'boss' && e.kind === 'strike') strikes++; if (e.t === 'hit' && e.victim === 10) hits++; } return false; });
+      brun(sim, 3, () => { calm(sim); hold(); for (const e of sim.events) { if (e.t === 'boss' && e.kind === 'strike') strikes++; if (e.t === 'hit' && e.victim === 10) hits++; } return false; });
     }
     check('BOSS: a bot mostly gets out from under the lightning', strikes === 4 && hits <= 1, `${hits} hit of ${strikes}`);
   }

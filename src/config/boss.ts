@@ -138,6 +138,11 @@ export interface BossDef {
   stages: number[];
   /** Each stage's name, shown as it begins. */
   stageNames: string[];
+  /**
+   * Seconds it takes to change form into a new stage (the 'morph': nothing hurts it then). Each boss
+   * changes its own way (its pose in partAt, its drawing in its model), so each takes its own time.
+   */
+  morph: number;
   /** How much faster it acts in each stage (on top of bossRate). */
   stageRate: number[];
   /** The moves it picks from in each stage, and how often (weights). */
@@ -191,6 +196,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     id: 'foundry', name: 'SLAB FOUNDRY',
     hp: 2400,
     stages: [0.66, 0.33],
+    morph: 3.2, // it kneels in the lava, is reforged white-hot and rises
     stageNames: ['HAMMERHAND', 'MELTDOWN', 'CORE'],
     stageRate: [1, 1.2, 1.45],
     stageMoves: [
@@ -239,6 +245,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     id: 'stormwing', name: 'STORMWING',
     hp: 2200,
     stages: [0.66, 0.33],
+    morph: 3, // it wraps itself in a storm cloud, lightning pours in, and it bursts out
     stageNames: ['SQUALL', 'THUNDERHEAD', 'EYE OF THE STORM'],
     stageRate: [1, 1.12, 1.3],
     stageMoves: [
@@ -289,6 +296,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     id: 'carillon', name: 'THE CARILLON',
     hp: 2600,
     stages: [0.66, 0.33],
+    morph: 3, // its hands race round and it turns once on its plinth while the hour strikes
     stageNames: ['TICK', 'TOCK', 'MIDNIGHT'],
     stageRate: [1, 1.2, 1.45],
     stageMoves: [
@@ -335,6 +343,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     id: 'tidecaller', name: 'TIDECALLER',
     hp: 2900,
     stages: [0.66, 0.33],
+    morph: 2.8, // a waterspout swallows it, then collapses round its new form
     stageNames: ['LOW TIDE', 'HIGH TIDE', 'MAELSTROM'],
     stageRate: [1, 1.15, 1.35],
     stageMoves: [
