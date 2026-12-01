@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Sfx } from '../audio/sfx';
+import { BOSS_HIT_GAP, BOSS_SFX, stageSound } from '../audio/bossSfx';
 import { Music } from '../audio/music';
 import { VoiceChat, micProblem } from '../audio/voice';
 import { BOTS } from '../config/bots';
@@ -96,6 +97,8 @@ export class App {
   private alpha = 1;
   private lastUpdate = performance.now();
   private lastFrame = performance.now();
+  /** When a boss's hit sound last played (performance.now() ms), to space them out (BOSS_HIT_GAP). */
+  private bossHitAt = 0;
   private mapVersion = -1;
   private roundVersion = -1;
   private lobbySig = '';
@@ -1137,6 +1140,12 @@ export class App {
             this.hud.hitmarker(e.weak, false);
             this.sfx.play(e.weak ? 'headshot' : 'hit', null, 0.8);
           }
+          // Everyone hears what it is made of (iron, feathers, wood, scales), a few times a second at most.
+          if (s.view.boss && performance.now() - this.bossHitAt >= BOSS_HIT_GAP) {
+            this.bossHitAt = performance.now();
+            const bs = BOSS_SFX[s.view.boss.kind];
+            this.sfx.play(e.weak ? bs.weak : bs.hit, e.pos, 1.2, s.view.boss.stage);
+          }
           break;
         case 'revive': {
           // BOSS rooms: someone knocked down, or picked back up.
@@ -1156,13 +1165,13 @@ export class App {
         case 'boss': {
           // BOSS rooms: the boss's big moments. Its voice carries across the whole arena.
           const near = (r: number) => Math.max(0, 1.6 - this.renderer.camera.position.distanceTo(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z)) / r);
+          // Its own sounds (BOSS_SFX), and its stage, which changes how they sound.
+          const bs = BOSS_SFX[s.view.boss?.kind ?? 'foundry'], stage = s.view.boss?.stage ?? 0;
           switch (e.kind) {
-            case 'windup': {
-              const kind = s.view.boss?.kind;
-              this.sfx.play(kind === 'stormwing' ? 'stormcry' : kind === 'carillon' ? 'clockwork' : kind === 'tidecaller' ? 'serpentroar' : 'bossgrowl', null, 1.3);
+            case 'windup':
+              this.sfx.play(bs.voice, null, 1.3, stage);
               if (e.move === 'toll') this.sfx.play('bell', null, 0.6); // (a soft first stroke: get to a quiet circle)
               break;
-            }
             case 'cast':
               if (e.move === 'throw' || e.move === 'rain') this.sfx.play('bossthrow', e.pos, 2.4);
               else if (e.move === 'wave') this.sfx.play('bosswave', null, 1.4);
@@ -1172,7 +1181,7 @@ export class App {
               else if (e.move === 'feathers') this.sfx.play('stormfeathers', e.pos, 2.4);
               else if (e.move === 'charge' || e.move === 'spin') this.sfx.play('stormcharge', null, 1.3);
               else if (e.move === 'gust') this.sfx.play('stormgust', null, 1.3);
-              else if (e.move === 'hands') this.sfx.play('clockwork', null, 1.1);
+              else if (e.move === 'hands') this.sfx.play('clockwork', null, 1.1, stage);
               else if (e.move === 'pendulum') this.sfx.play('pendulumswing', null, 1.3);
               else if (e.move === 'cogs') this.sfx.play('cogroll', e.pos, 2.6);
               else if (e.move === 'spit') this.sfx.play('bigsplash', e.pos, 2.2);
@@ -1204,7 +1213,7 @@ export class App {
               break;
             case 'slam':
               fx.explosion(e.pos, 6, false);
-              this.sfx.play('bossslam', e.pos, 3);
+              if (bs.slam) this.sfx.play(bs.slam, e.pos, 3, stage);
               this.renderer.shake += 1 + near(20);
               break;
             case 'impact':
@@ -1217,12 +1226,12 @@ export class App {
               break;
             case 'stage':
               fx.explosion(e.pos, 5, true);
-              this.sfx.play('bossroar', null, 1.8);
+              this.sfx.play(stageSound(s.view.boss?.kind ?? 'foundry', e.stage ?? stage), null, 1.8);
               this.renderer.shake += 1.5;
               break;
             case 'down':
               fx.explosion(e.pos, 8, false);
-              this.sfx.play('bossfall', null, 2);
+              this.sfx.play(bs.down, null, 2);
               this.renderer.shake += 2.5;
               break;
           }

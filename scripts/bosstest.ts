@@ -16,12 +16,32 @@ import { World } from '../src/sim/world';
 import { ClientSession } from '../src/net/clientSession';
 import { HostSession } from '../src/net/hostSession';
 import { BOTS } from '../src/config/bots';
+import { BOSS_SFX, stageSound } from '../src/audio/bossSfx';
 import { memoryPair } from '../src/net/transport';
 
 let failed = 0;
 function check(name: string, ok: boolean, info = ''): void {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? `  (${info})` : ''}`);
   if (!ok) failed++;
+}
+
+// ----------------------------------------------------------------- sounds
+// Every boss sounds like itself: no sound of its voice, hits, slam, stages or fall is another boss's.
+{
+  const whose = new Map<string, BossId>();
+  const clash: string[] = [];
+  for (const id of BOSS_IDS) {
+    const bs = BOSS_SFX[id];
+    const own = [bs.voice, bs.hit, bs.weak, ...bs.stage, bs.down, ...(bs.slam ? [bs.slam] : [])];
+    check(`${id}: its sounds are all different from each other`, new Set(own).size === own.length, own.join(' '));
+    check(`${id}: each stage change has its own sound`, stageSound(id, 1) === bs.stage[0] && stageSound(id, 2) === bs.stage[1] && bs.stage[0] !== bs.stage[1]);
+    for (const snd of own) {
+      const other = whose.get(snd);
+      if (other && other !== id) clash.push(`${snd}: ${other} and ${id}`);
+      whose.set(snd, id);
+    }
+  }
+  check('no two bosses share a sound', clash.length === 0, clash.join(', '));
 }
 
 // ----------------------------------------------------------------- arenas

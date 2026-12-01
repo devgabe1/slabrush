@@ -29,10 +29,14 @@ export type SoundId =
   | 'sixboom'
   | 'broomoff' | 'broomwind'
   | 'bikeoff' | 'bikeengine' | 'wheelie' | 'wheeliedown' | 'bikecrash'
-  | 'bossgrowl' | 'bossslam' | 'bossthrow' | 'bossimpact' | 'bosswave' | 'bossburn' | 'bossslag' | 'bossroar' | 'bossfall'
+  | 'bossgrowl' | 'bossslam' | 'bossthrow' | 'bossimpact' | 'bosswave' | 'bossburn' | 'bossslag'
+  | 'foundryhit' | 'foundryweak' | 'foundrymeltdown' | 'foundrycore' | 'foundryfall'
   | 'stormcry' | 'stormdive' | 'stormfeathers' | 'thunder' | 'stormcharge' | 'stormgust'
+  | 'stormland' | 'stormhit' | 'stormweak' | 'stormthunderhead' | 'stormeye' | 'stormfall'
   | 'clockwork' | 'cogroll' | 'pendulumswing'
-  | 'serpentroar' | 'geyser' | 'tiderise' | 'whirlpool' | 'bigsplash';
+  | 'carillonhit' | 'carillonweak' | 'carillontock' | 'carillonmidnight' | 'carillonfall'
+  | 'serpentroar' | 'geyser' | 'tiderise' | 'whirlpool' | 'bigsplash'
+  | 'jawsnap' | 'tidehit' | 'tideweak' | 'tidehigh' | 'tidemaelstrom' | 'tidefall';
 
 type Synth = (s: Sfx, out: AudioNode, t: number) => void;
 
@@ -72,6 +76,12 @@ function crackle(s: Sfx, o: AudioNode, t: number, dur: number, n: number, vol: n
   for (let k = 0; k < n; k++) {
     s.noise(o, t + Math.random() * dur, 'bandpass', 2600 + Math.random() * 2000, 1800, 0.012, vol * (0.5 + Math.random() * 0.5), 1.2); // audio only
   }
+}
+
+/** A bell's stroke at `f` Hz (THE CARILLON): an inharmonic FM ring with a hum an octave under it. */
+function bellStroke(s: Sfx, o: AudioNode, t: number, f: number, dur: number, vol: number): void {
+  s.fm(o, t, f, f, 1.4, 3, 0.4, dur, vol);
+  s.tone(o, t, 'sine', f * 0.5, f * 0.5, dur * 1.3, vol * 0.8);
 }
 
 const SOUNDS: Record<SoundId, Synth> = {
@@ -506,17 +516,31 @@ const SOUNDS: Record<SoundId, Synth> = {
   },
   // Running someone over, hitting a wall, being thrown off: a low crunch of bodywork and a clang.
   // ------------------------------------------------------------ BOSS rooms
-  // All of it deep and heavy: a giant of molten metal. Nothing above a few hundred Hz carries the weight.
-  bossgrowl: (s, o, t) => { // a move's warning: a low, rising growl from its chest
-    s.tone(s.drive(o, 3), t, 'sawtooth', 42, 58, 0.9, 0.5);
+  // Every boss has its own voice, hits, slam, stage changes and fall (BOSS_SFX in bossSfx.ts says which
+  // are whose). Its voice, hits and slam are played with its stage as `param` (0, 1 or 2), and each later
+  // stage adds a layer for what has changed about it: you hear the fight move on without looking.
+  //
+  // SLAB FOUNDRY: deep and heavy, a giant of molten metal; nothing above a few hundred Hz carries the weight.
+  // HAMMERHAND is iron; MELTDOWN opens its vents (steam); CORE bares the core (a throbbing furnace).
+  bossgrowl: (s, o, t) => { // a move's warning: a low, rising growl from its chest, lower and grittier each stage
+    const st = s.param, f = 42 - st * 4;
+    s.tone(s.drive(o, 3 + st * 1.5), t, 'sawtooth', f, f * 1.38, 0.9, 0.5);
     s.tone(o, t, 'sine', 55, 70, 0.9, 0.4);
     s.noise(o, t, 'lowpass', 300, 500, 0.8, 0.25, 1.2);
+    if (st >= 1) s.noise(o, t + 0.15, 'bandpass', 1300, 600, 0.9, 0.3, 1.1); // MELTDOWN: steam hissing out of its vents
+    if (st >= 2) for (let i = 0; i < 4; i++) s.tone(o, t + i * 0.24, 'sine', 50, 38, 0.22, 0.5); // CORE: the core throbbing
   },
   bossslam: (s, o, t) => { // both fists into the floor: a huge thud and a ringing crack of metal
+    const st = s.param;
     s.tone(o, t, 'sine', 58, 18, 1.4, 1.4);
     s.noise(o, t, 'lowpass', 1400, 40, 1.2, 1.3);
     s.fm(o, t + 0.01, 92, 80, 1.41, 6, 0, 0.9, 0.22);
-    s.noise(o, t + 0.12, 'lowpass', 400, 60, 1.6, 0.6); // the rumble rolling away
+    s.noise(o, t + 0.12, 'lowpass', 400, 60, 1.6 + st * 0.4, 0.6); // the rumble rolling away (longer with every stage's extra shockwaves)
+    if (st >= 1) s.noise(o, t + 0.05, 'bandpass', 1000, 400, 0.8, 0.3, 1); // MELTDOWN: the vents gasping with it
+    if (st >= 2) { // CORE: molten metal slopping out of its chest
+      s.noise(o, t + 0.1, 'lowpass', 700, 200, 1.2, 0.5, 2);
+      s.tone(o, t + 0.1, 'sine', 80, 140, 0.5, 0.3);
+    }
   },
   bossthrow: (s, o, t) => whoosh(s, o, t, 260, 70, 0.7, 0.7), // a slab hurled through the air
   bossimpact: (s, o, t) => { // a slab or a drop landing: a heavy clank and a hiss of hot metal
@@ -534,25 +558,64 @@ const SOUNDS: Record<SoundId, Synth> = {
     s.tone(o, t, 'sine', 70, 140, 0.6, 0.5);
     s.noise(o, t, 'lowpass', 500, 260, 0.6, 0.35, 2);
   },
-  bossroar: (s, o, t) => { // a new stage: it roars, distorted, falling
-    const d = s.drive(o, 5);
-    s.tone(d, t, 'sawtooth', 70, 38, 1.8, 0.55);
-    s.tone(d, t, 'sawtooth', 73, 40, 1.8, 0.4);
-    s.noise(o, t, 'lowpass', 600, 150, 1.8, 0.6, 1.1);
-    s.tone(o, t, 'sine', 45, 28, 1.8, 0.7);
+  foundryhit: (s, o, t) => { // a shot off its body: a clank of iron plate, duller and hissing as it heats up
+    const st = s.param;
+    s.fm(o, t, 170 - st * 25, 150 - st * 25, 1.41, 4, 0, 0.14, 0.18);
+    s.tone(o, t, 'sine', 95, 60, 0.1, 0.25);
+    if (st >= 1) s.noise(o, t + 0.02, 'bandpass', 1200, 700, 0.15, 0.1, 1.2);
   },
-  bossfall: (s, o, t) => { // beaten: a great groan, then it crashes into the lava
+  foundryweak: (s, o, t) => { // into its head, vents or core: a molten splat and a sizzle, longer each stage
+    const st = s.param;
+    s.tone(o, t, 'sine', 120 - st * 15, 55, 0.18, 0.4);
+    s.noise(o, t, 'lowpass', 900, 250, 0.14, 0.3, 1.5);
+    s.noise(o, t + 0.03, 'bandpass', 1500, 800, 0.25 + st * 0.1, 0.16, 1);
+  },
+  foundrymeltdown: (s, o, t) => { // into MELTDOWN: a distorted roar, its armour cracking and clanging to the floor, then both vents blowing open
+    const d = s.drive(o, 5);
+    s.tone(d, t, 'sawtooth', 70, 38, 1.8, 0.5);
+    s.tone(d, t, 'sawtooth', 73, 40, 1.8, 0.35);
+    s.tone(o, t, 'sine', 45, 28, 1.8, 0.6);
+    for (const [dt, f] of [[0.25, 160], [0.55, 130], [0.8, 115], [1.0, 100]] as const) { // plates hitting the floor
+      s.fm(o, t + dt, f, f * 0.85, 1.41, 5, 0, 0.5, 0.2);
+      s.tone(o, t + dt, 'sine', 70, 30, 0.3, 0.45);
+    }
+    s.noise(o, t + 1.2, 'bandpass', 1600, 500, 1.6, 0.7, 0.9); // the vents bursting open: two jets of steam
+    s.noise(o, t + 1.25, 'bandpass', 1300, 450, 1.5, 0.5, 0.9);
+    s.noise(o, t + 1.2, 'lowpass', 500, 120, 1.4, 0.5);
+  },
+  foundrycore: (s, o, t) => { // into CORE: the plate torn off its chest, then the core flaring up like a furnace, and a roar out of the fire
+    const d = s.drive(o, 4);
+    s.fm(d, t, 240, 110, 1.41, 7, 2, 0.9, 0.3); // metal tearing
+    s.noise(o, t, 'bandpass', 900, 300, 0.9, 0.4, 2);
+    s.tone(o, t + 0.85, 'sine', 70, 25, 0.6, 0.9); // the plate hitting the floor
+    s.noise(o, t + 0.85, 'lowpass', 900, 80, 0.6, 0.6);
+    const fire = s.swell(o, t + 1.1, 1.5, 0.7); // the core igniting, swelling
+    s.tone(fire, t + 1.1, 'sine', 28, 85, 1.5, 0.6, true);
+    s.noise(fire, t + 1.1, 'lowpass', 150, 900, 1.5, 0.5, 1.2, true);
+    s.tone(d, t + 2.4, 'sawtooth', 55, 30, 1.2, 0.45);
+    s.noise(o, t + 2.4, 'lowpass', 700, 100, 1.4, 0.7);
+  },
+  foundryfall: (s, o, t) => { // beaten: a great groan, then it crashes into the lava
     s.tone(s.drive(o, 4), t, 'sawtooth', 60, 25, 2.4, 0.5);
     s.tone(o, t + 1.1, 'sine', 50, 15, 2.2, 1.4);
     s.noise(o, t + 1.1, 'lowpass', 1100, 40, 2.5, 1.2);
     s.noise(o, t + 1.3, 'bandpass', 600, 300, 2, 0.4, 0.7); // the lava hissing over it
   },
   // The STORMWING: a great bird of the storm. Its cry is hoarse and low, not a shriek.
+  // SQUALL is wind and feathers; THUNDERHEAD brings the thunder in; EYE OF THE STORM bares its heart, crackling with current.
   stormcry: (s, o, t) => {
-    const d = s.drive(o, 3);
+    const st = s.param, d = s.drive(o, 3 + st);
     s.tone(d, t, 'sawtooth', 190, 120, 0.7, 0.35);
     s.tone(d, t + 0.02, 'sawtooth', 197, 118, 0.7, 0.25);
     s.noise(o, t, 'bandpass', 700, 380, 0.7, 0.3, 1.5);
+    if (st >= 1) { // THUNDERHEAD: thunder rolling under its cry
+      s.noise(o, t + 0.1, 'lowpass', 260, 60, 1.6, 0.6, 1.2);
+      s.tone(o, t + 0.1, 'sine', 48, 30, 1.4, 0.4);
+    }
+    if (st >= 2) { // EYE OF THE STORM: its heart crackling
+      crackle(s, o, t, 0.7, 10, 0.25);
+      s.tone(o, t, 'square', 116, 110, 0.8, 0.08);
+    }
   },
   stormdive: (s, o, t) => { // folding its wings and dropping: wind tearing past, rising then falling
     whoosh(s, o, t, 180, 520, 0.5, 0.6);
@@ -572,26 +635,117 @@ const SOUNDS: Record<SoundId, Synth> = {
     for (let i = 0; i < 8; i++) s.noise(o, t + i * 0.17, 'bandpass', 1400, 900, 0.04, 0.3, 2);
   },
   stormgust: (s, o, t) => s.noise(o, t, 'bandpass', 380, 260, 3, 0.7, 0.6, false), // a howl of wind across the arena
+  stormland: (s, o, t) => { // landing at the end of a dive, wings spread: a great whump of air and talons on stone
+    const st = s.param;
+    s.noise(o, t, 'lowpass', 600, 60, 0.9, 1.1);
+    s.tone(o, t, 'sine', 65, 24, 1, 1.1);
+    s.noise(o, t + 0.03, 'bandpass', 1500, 700, 0.3, 0.3, 2); // talons scraping
+    whoosh(s, o, t + 0.25, 300, 140, 0.6, 0.45); // the wings folding back
+    if (st >= 1) s.noise(o, t + 0.2, 'lowpass', 300, 50, 1.8, 0.5, 1.2); // THUNDERHEAD: thunder answering
+    if (st >= 2) crackle(s, o, t, 0.5, 8, 0.25); // EYE OF THE STORM: sparks off the platform
+  },
+  stormhit: (s, o, t) => { // a shot into feathers: a soft, thick thump
+    s.noise(o, t, 'lowpass', 700, 150, 0.1, 0.35);
+    s.tone(o, t, 'sine', 120, 70, 0.1, 0.25);
+    if (s.param >= 2) s.noise(o, t, 'bandpass', 2000, 1400, 0.03, 0.08, 2); // charged feathers: a tiny static snap
+  },
+  stormweak: (s, o, t) => { // its head, or its bare heart: an electric zap, more of a crackle each stage
+    const st = s.param;
+    s.tone(o, t, 'square', 150 + st * 20, 90, 0.12, 0.2);
+    s.tone(o, t, 'sine', 100, 60, 0.12, 0.3);
+    crackle(s, o, t, 0.1 + st * 0.05, 3 + st * 2, 0.25);
+  },
+  stormthunderhead: (s, o, t) => { // into THUNDERHEAD: the sky splits in a huge thunderclap, then it cries out
+    s.noise(o, t, 'highpass', 1600, 800, 0.1, 0.7);
+    s.noise(o, t + 0.02, 'lowpass', 1800, 50, 2.4, 1.5);
+    s.tone(o, t, 'sine', 50, 20, 2.4, 1.3);
+    s.noise(o, t + 0.5, 'lowpass', 300, 40, 2.6, 0.7, 1.2);
+    const d = s.drive(o, 4);
+    s.tone(d, t + 0.9, 'sawtooth', 170, 95, 1.1, 0.4);
+    s.tone(d, t + 0.92, 'sawtooth', 176, 92, 1.1, 0.3);
+    s.noise(o, t + 0.9, 'bandpass', 700, 350, 1.1, 0.3, 1.5);
+  },
+  stormeye: (s, o, t) => { // into EYE OF THE STORM: the wind winding up into a tornado's howl, a crack, and its bare heart humming with current
+    const g = s.swell(o, t, 2.2, 1.4);
+    s.noise(g, t, 'bandpass', 250, 700, 2.2, 0.8, 1.6, true);
+    s.noise(g, t, 'bandpass', 500, 1100, 2.2, 0.4, 3, true);
+    s.tone(o, t + 1.9, 'sine', 45, 22, 1.6, 1);
+    s.noise(o, t + 1.9, 'lowpass', 1500, 60, 1.4, 0.9);
+    s.fm(o, t + 2, 72, 70, 2, 3, 1, 2.2, 0.35); // the heart's hum
+    crackle(s, o, t + 2, 1.5, 14, 0.3);
+  },
+  stormfall: (s, o, t) => { // beaten: a long falling cry with the wind dying under it, then it hits the ground and its feathers settle
+    const d = s.drive(o, 3);
+    s.tone(d, t, 'sawtooth', 200, 70, 1.8, 0.4);
+    s.tone(d, t + 0.03, 'sawtooth', 206, 68, 1.8, 0.3);
+    s.noise(o, t, 'bandpass', 600, 150, 2.2, 0.5, 0.8);
+    s.tone(o, t + 1.7, 'sine', 55, 18, 2, 1.4);
+    s.noise(o, t + 1.7, 'lowpass', 1000, 40, 2.2, 1.1);
+    whoosh(s, o, t + 1.75, 400, 80, 1.2, 0.5);
+  },
   // THE CARILLON: wood and iron and brass. Its bell is the BANHAMMER's tower bell (`bell`), rung lower.
+  // TICK is brisk; TOCK is slower and heavier; at MIDNIGHT it races, and its own bell (bellStroke) is in everything.
   clockwork: (s, o, t) => { // a move winding up: the tower's works ratcheting, tick... tock... tick
-    for (let i = 0; i < 6; i++) {
-      s.noise(o, t + i * 0.14, 'bandpass', i % 2 ? 900 : 650, 400, 0.05, 0.5, 3);
-      s.tone(o, t + i * 0.14, 'triangle', i % 2 ? 120 : 95, 70, 0.08, 0.35);
+    const st = s.param, n = st === 2 ? 9 : 6, gap = st === 1 ? 0.19 : st === 2 ? 0.095 : 0.14, low = st === 1 ? 0.75 : 1;
+    for (let i = 0; i < n; i++) {
+      s.noise(o, t + i * gap, 'bandpass', (i % 2 ? 900 : 650) * low, 400 * low, 0.05, 0.5, 3);
+      s.tone(o, t + i * gap, 'triangle', (i % 2 ? 120 : 95) * low, 70 * low, 0.08, st === 1 ? 0.5 : 0.35);
     }
     s.tone(o, t, 'sine', 48, 60, 0.9, 0.35); // the strain of its weights
+    if (st >= 2) s.fm(o, t, 98, 98, 1.4, 2, 0.5, 1.2, 0.18); // MIDNIGHT: the bell stirring
   },
   cogroll: (s, o, t) => { // a cog wheel set rolling: a grinding rumble and the clatter of its teeth
     s.noise(o, t, 'lowpass', 300, 160, 1.4, 0.7, 1.4);
     for (let i = 0; i < 12; i++) s.noise(o, t + i * 0.1, 'bandpass', 700, 500, 0.03, 0.25, 4);
   },
   pendulumswing: (s, o, t) => { whoosh(s, o, t, 140, 320, 0.6, 0.6); whoosh(s, o, t + 0.6, 320, 120, 0.7, 0.55); }, // a great blade cutting the air
+  carillonhit: (s, o, t) => { // a shot into its case: a hollow knock of old wood
+    s.tone(o, t, 'triangle', 210 - s.param * 20, 160, 0.07, 0.3);
+    s.noise(o, t, 'bandpass', 750, 500, 0.06, 0.3, 3);
+  },
+  carillonweak: (s, o, t) => { // its hub, or at MIDNIGHT its bell too: brass ringing, deeper and longer at MIDNIGHT
+    const bell = s.param >= 2;
+    bellStroke(s, o, t, bell ? 131 : 196, bell ? 1.1 : 0.45, 0.22);
+    s.tone(o, t, 'triangle', 160, 120, 0.05, 0.2);
+  },
+  carillontock: (s, o, t) => { // into TOCK: its works grinding into a slower gear, then one great TOCK with its bell under it
+    for (let i = 0, at = t; i < 5; i++, at += 0.12 + i * 0.04) { // the ratchet catching, slower each time
+      s.noise(o, at, 'bandpass', 600, 300, 0.06, 0.5, 3);
+      s.tone(o, at, 'triangle', 110 - i * 8, 60, 0.1, 0.4);
+    }
+    s.noise(o, t, 'lowpass', 320, 140, 1.3, 0.5, 1.4); // gears grinding
+    s.tone(o, t + 1.2, 'sine', 70, 30, 0.9, 1.2);
+    s.noise(o, t + 1.2, 'lowpass', 900, 80, 0.5, 0.7);
+    bellStroke(s, o, t + 1.2, 110, 2.2, 0.3);
+  },
+  carillonmidnight: (s, o, t) => { // into MIDNIGHT: its bell strikes twelve, fast and deep, over the whole tower groaning
+    s.noise(o, t, 'lowpass', 250, 120, 2.8, 0.5, 1.3);
+    s.tone(s.drive(o, 3), t, 'sawtooth', 40, 34, 2.8, 0.3);
+    for (let i = 0; i < 12; i++) bellStroke(s, o, t + i * 0.2, 98, i === 11 ? 2.4 : 0.5, i === 11 ? 0.4 : 0.22);
+  },
+  carillonfall: (s, o, t) => { // beaten: its works running down, ticks slowing and sagging, one cracked last stroke, then the tower comes down
+    let at = t;
+    for (let i = 0; i < 8; i++) {
+      s.noise(o, at, 'bandpass', 700 - i * 50, 300, 0.05, 0.45, 3);
+      s.tone(o, at, 'triangle', 115 - i * 9, 55, 0.09, 0.35);
+      at += 0.14 + i * 0.05;
+    }
+    s.fm(o, at, 92, 86, 1.53, 5, 1, 2.5, 0.35); // the bell, cracked: two strokes out of tune with each other
+    s.fm(o, at, 97, 90, 1.4, 3, 0.4, 2.5, 0.25);
+    s.tone(o, at + 0.6, 'sine', 50, 16, 2.4, 1.3);
+    s.noise(o, at + 0.6, 'lowpass', 1100, 40, 2.4, 1.1);
+    for (let i = 0; i < 6; i++) s.tone(o, at + 0.8 + i * 0.18, 'triangle', 150 - i * 12, 80, 0.1, 0.25); // timbers and cogs tumbling
+  },
   // The TIDECALLER: water and a throat full of it.
+  // LOW TIDE is its wet roar; HIGH TIDE brings a surge of water; in the MAELSTROM it is deeper and the water churns round.
   serpentroar: (s, o, t) => { // a move coming: a deep, wet, rattling roar
-    const d = s.drive(o, 4);
-    s.tone(d, t, 'sawtooth', 62, 44, 1.2, 0.45);
-    s.tone(d, t, 'sawtooth', 65, 46, 1.2, 0.35);
+    const st = s.param, f = 62 - st * 5, d = s.drive(o, 4 + st);
+    s.tone(d, t, 'sawtooth', f, f * 0.71, 1.2, 0.45);
+    s.tone(d, t, 'sawtooth', f + 3, (f + 3) * 0.71, 1.2, 0.35);
     s.noise(o, t, 'bandpass', 380, 220, 1.2, 0.5, 1.5);
     for (let i = 0; i < 8; i++) s.noise(o, t + 0.1 + i * 0.12, 'lowpass', 500, 200, 0.06, 0.2); // the rattle in it
+    if (st >= 1) s.noise(o, t, 'lowpass', 200, 700, 1.3, 0.5, 1.1); // HIGH TIDE: a surge of water
+    if (st >= 2) for (let i = 0; i < 4; i++) s.noise(o, t + i * 0.3, 'bandpass', i % 2 ? 300 : 700, i % 2 ? 700 : 300, 0.35, 0.3, 2.5); // MAELSTROM: churning
   },
   geyser: (s, o, t) => { // a geyser bursting: a thump and a roar of water going up
     s.tone(o, t, 'sine', 70, 35, 0.4, 0.8);
@@ -604,6 +758,55 @@ const SOUNDS: Record<SoundId, Synth> = {
     s.noise(o, t, 'lowpass', 3000, 500, 0.5, 1.1);
     s.tone(o, t, 'sine', 90, 40, 0.4, 0.8);
     s.noise(o, t + 0.08, 'bandpass', 1500, 600, 0.9, 0.5, 0.6);
+  },
+  jawsnap: (s, o, t) => { // a bite: its jaws slamming shut, and the water it drags with it
+    const st = s.param;
+    s.noise(o, t, 'bandpass', 900, 500, 0.05, 0.9, 1.5); // the snap
+    s.tone(o, t, 'triangle', 170, 60, 0.12, 0.5);
+    s.tone(o, t, 'sine', 80 - st * 8, 30, 0.6, 1);
+    s.noise(o, t + 0.04, 'lowpass', 1800, 300, 0.6, 0.6); // water thrown up
+    if (st >= 1) s.noise(o, t + 0.1, 'lowpass', 400, 120, 1, 0.45, 1.2); // HIGH TIDE on: a wave rolling off it
+  },
+  tidehit: (s, o, t) => { // a shot off its scales: a wet slap
+    s.noise(o, t, 'lowpass', 1500, 300, 0.08, 0.35);
+    s.tone(o, t, 'sine', 140, 85, 0.08, 0.25);
+    if (s.param >= 1) s.noise(o, t + 0.03, 'bandpass', 1100, 600, 0.12, 0.1, 1); // spray
+  },
+  tideweak: (s, o, t) => { // its head, or in the MAELSTROM its glowing lure: bubbles rising, and the lure ringing like glass
+    s.tone(o, t, 'sine', 260, 420, 0.1, 0.3);
+    s.tone(o, t + 0.06, 'sine', 320, 520, 0.08, 0.2);
+    s.tone(o, t, 'sine', 90, 55, 0.15, 0.3);
+    if (s.param >= 2) s.fm(o, t, 330, 330, 3.5, 1.5, 0.2, 0.35, 0.12);
+  },
+  tidehigh: (s, o, t) => { // into HIGH TIDE: the sea rising round it in a long swell that breaks in a crash, then its roar
+    const g = s.swell(o, t, 2.2, 1.2);
+    s.noise(g, t, 'lowpass', 150, 900, 2.2, 0.9, 1.2, true);
+    s.tone(g, t, 'sine', 32, 52, 2.2, 0.5, true);
+    s.noise(o, t + 1.9, 'lowpass', 3000, 300, 1.2, 1.2); // the wave breaking
+    s.tone(o, t + 1.9, 'sine', 70, 25, 1.2, 1);
+    const d = s.drive(o, 4);
+    s.tone(d, t + 2.2, 'sawtooth', 58, 38, 1.3, 0.4);
+    s.tone(d, t + 2.2, 'sawtooth', 61, 40, 1.3, 0.3);
+  },
+  tidemaelstrom: (s, o, t) => { // into MAELSTROM: the water whirling round it, each turn quicker, deep under, and the lure lighting up
+    let at = t;
+    for (let i = 0; i < 9; i++) {
+      const len = 0.42 - i * 0.035;
+      s.noise(o, at, 'bandpass', i % 2 ? 260 : 800, i % 2 ? 800 : 260, len * 1.3, 0.35 + i * 0.04, 2.2);
+      at += len;
+    }
+    s.noise(o, t, 'lowpass', 200, 120, at - t + 0.6, 0.6, 1.3);
+    s.tone(s.drive(o, 3), t, 'sawtooth', 36, 30, at - t + 0.6, 0.35);
+    s.fm(o, at, 300, 300, 3.5, 2, 0.3, 1.2, 0.15); // the lure lighting
+    s.tone(o, at, 'sine', 60, 22, 1.4, 0.9);
+  },
+  tidefall: (s, o, t) => { // beaten: a gurgling last roar, then it sinks in a great splash and its bubbles come up
+    s.tone(s.drive(o, 4), t, 'sawtooth', 60, 28, 1.8, 0.45);
+    s.noise(o, t, 'lowpass', 500, 150, 1.8, 0.5, 2);
+    for (let i = 0; i < 10; i++) s.noise(o, t + 0.1 + i * 0.15, 'lowpass', 600, 200, 0.07, 0.25); // gurgling
+    s.noise(o, t + 1.6, 'lowpass', 3000, 200, 1.6, 1.3);
+    s.tone(o, t + 1.6, 'sine', 60, 18, 2, 1.3);
+    for (let i = 0; i < 8; i++) s.tone(o, t + 2.3 + i * 0.17 + Math.random() * 0.05, 'sine', 150 + i * 18, 260 + i * 25, 0.08, 0.15); // audio only
   },
   bikecrash: (s, o, t) => {
     s.noise(o, t, 'lowpass', 1200, 200, 0.35, 0.6, 0.8);
