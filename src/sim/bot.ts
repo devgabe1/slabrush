@@ -9,7 +9,7 @@ import { EDGE, navFor, type NavPoint } from './nav';
 import { HULL } from './pmove';
 import { BTN, allies, type InputCmd, type Pickup, type Player, type Zone } from './types';
 import type { World } from './world';
-import type { Boss } from './boss';
+import { bossShielded, type Boss } from './boss';
 import { bossAim, canRevive, crawlTo, dodge, fallenAlly, inDanger, mustDuck, mustJump, safeSpot, standOff, waveComing } from './botBoss';
 
 // Battle bots. A bot is an ordinary player whose InputCmds come from here
@@ -249,7 +249,8 @@ export function botThink(v: BotView, p: Player, b: BotBrain): InputCmd {
 
   // ---- 2b. the boss (BOSS rooms): its target when there is no enemy among the players
   const boss = v.boss && v.boss.hp > 0 ? v.boss : null;
-  const bossAt = boss && !target && p.downT <= 0 ? bossAim(v.world, boss, eye) : null;
+  // (not while it changes form: nothing hurts it then, so they save their ammo)
+  const bossAt = boss && !target && p.downT <= 0 && !bossShielded(boss) ? bossAim(v.world, boss, eye) : null;
   if (bossAt) {
     if (b.target !== BOSS_TARGET) {
       // The first look at it is a rough one, as at anyone.

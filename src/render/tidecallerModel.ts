@@ -173,7 +173,9 @@ export function buildTidecaller(): CustomBossModel {
       const resting = b.attack === 'recover';
       head.rotation.set(resting ? -0.15 : -0.25 + Math.sin(time * 1.1) * 0.08, Math.sin(time * 0.8) * 0.15, 0);
       // The jaw gapes as a bite winds up, snaps shut on it.
-      jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
+      // (changing form, it rears and roars: its jaw wide, its head thrown back)
+      jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : b.attack === 'morph' ? 0.9 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
+      if (b.attack === 'morph') head.rotation.x -= 0.5 * warning;
       lure.visible = b.stage >= 2;
       orb.rotation.y = time * 2;
       // Flash when hit; its fins and eyes flare as it winds up.

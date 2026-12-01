@@ -244,7 +244,7 @@ export function buildCarillon(): CustomBossModel {
   return {
     root,
     update(b, time, warning, flash, form, look) {
-      const stage = b.stage, toll = b.attack === 'toll';
+      const stage = b.stage, toll = b.attack === 'toll' || b.attack === 'morph'; // (changing form, it roars and its bell swings as for a toll)
       // Its stages: cracked and glowing (TOCK), then dark as midnight with its hours wheeling round it.
       const tock = formIn(form, 1), midnight = formIn(form, 2);
       M.face.color.setHex(PAL.face).lerp(NIGHT, midnight);
