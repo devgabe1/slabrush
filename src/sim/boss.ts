@@ -1,4 +1,4 @@
-import { BOSS, BOSSES, BOSS_MOVES, bossHp, bossRate, type BossId, type BossMove, type BossPart, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
+import { BOSSES, BOSS_MOVES, bossHp, bossRate, type BossId, type BossMove, type BossPart, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
 import { DT, PLAYER } from '../config/game';
 import { v3, vcopy, type Vec3 } from '../core/vec';
 import type { Rng } from '../core/rng';
@@ -183,10 +183,12 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
       return [x, y, z];
     }
     if (b.attack === 'morph') {
-      // Changing form: it rears up high, head thrown back.
-      const k = morphPose(b.attackT);
-      if (head) return [x, y + 1.6 * k, z - 1.2 * k];
-      if (part.name === 'neck3') return [x, y + 0.8 * k, z - 0.6 * k];
+      // Changing form: it coils down low, its head drawn to the water as the spout rises round it,
+      // then rears to its full height, head thrown back.
+      const { gather: g, release: r } = morphPhases(morphK(b));
+      if (head) return [x, y - 2.6 * g + 1.8 * r, z - 1.6 * g - 1.4 * r];
+      if (part.name === 'neck3') return [x, y - 1.8 * g + 0.9 * r, z - 1.2 * g - 0.7 * r];
+      if (part.name === 'neck2') return [x, y - 0.9 * g + 0.4 * r, z - 0.5 * g];
       return [x, y, z];
     }
     if (b.attack === 'recover') {
@@ -204,11 +206,14 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
   if (part.name.startsWith('wing')) {
     // Wings: raised over its back to call lightning or wind, swept back in a dive, folded perched.
     const pose = (dx: number, dy: number, dz: number, k: number): [number, number, number] => [x * (1 - dx * k), y + dy * k, z + dz * k];
+    if (b.attack === 'morph') {
+      // Changing form: wings wrapped forward round itself (a cocoon in the storm cloud), then flung up and wide.
+      const { gather: g, release: r } = morphPhases(morphK(b));
+      return [x * (1 - 0.55 * g + 0.1 * r), y - 0.4 * g + 2.8 * r, z + 1.6 * g - 0.6 * r];
+    }
     const k = b.attack === 'swoop' || b.attack === 'recover' || b.attack === 'idle' || b.attack === 'down' ? 1
-      : b.attack === 'morph' ? morphPose(b.attackT)
       : Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
     switch (b.attack) {
-      case 'morph': return pose(0.1, 2.8, -0.6, k); // wings flung up high over its back
       case 'dive': case 'swoop': return pose(0.35, 0.3, -1.4, k);
       case 'recover': return pose(0.45, 0.6, -0.4, 1);
       case 'feathers': return pose(-0.1, 0.4, 1.2, k);
@@ -225,11 +230,16 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
     return fist ? [x, 0.9 - b.pos.y, mv.slam.reach] : [x, (y + 0.9 - b.pos.y) / 2 + 1.5, mv.slam.reach / 2];
   }
   if (b.attack === 'idle' || b.attack === 'down' || b.attack === 'swoop') return [x, y, z];
-  // Into the pose over the first part of the warning, held until it lets go.
-  const k = b.attack === 'morph' ? morphPose(b.attackT) : Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
   const right = x > 0, a = fist ? 1 : 0.5; // an arm goes half as far as its fist
+  if (b.attack === 'morph') {
+    // Changing form: down on one knee, fists planted in the lava either side of it while it is reforged;
+    // then up, arms flung high and wide.
+    const { gather: g, release: r } = morphPhases(morphK(b));
+    return [x * (1 + 0.25 * a * g + 0.35 * a * r), y - 1.6 * a * g + 4.2 * a * r, z + 0.6 * a * g - 0.5 * a * r];
+  }
+  // Into the pose over the first part of the warning, held until it lets go.
+  const k = Math.min(1, b.attackT / (windupOf(b.kind, b.attack) * 0.6));
   switch (b.attack) {
-    case 'morph': return [x * (1 + 0.35 * a * k), y + 4 * a * k, z - 0.5 * a * k]; // fists raised high and wide: a roar
     case 'slam': return [x, y + 4.5 * a * k, z];
     case 'throw': return right ? [x - 0.6 * a * k, y + 5.5 * a * k, z - 1.6 * a * k] : [x, y, z]; // the right arm drawn back over its shoulder
     case 'wave': return [x, y - 1.2 * a * k, z + 3 * a * k]; // both hands scooping into the lava in front
@@ -241,10 +251,25 @@ export function partAt(b: Pick<Boss, 'kind' | 'attack' | 'attackT' | 'pos'> & { 
   return [x, y, z];
 }
 
-/** Changing form: into its pose over the first quarter, held, and back out over the last. */
-function morphPose(t: number): number {
-  const k = Math.min(1, t / (BOSS.morph * 0.25), (BOSS.morph - t) / (BOSS.morph * 0.25));
-  return Math.max(0, k);
+/** How far through changing form it is (0..1; 0 when it is not changing). */
+export function morphK(b: Pick<Boss, 'kind' | 'attack' | 'attackT'>): number {
+  return b.attack === 'morph' ? Math.min(1, b.attackT / BOSSES[b.kind].morph) : 0;
+}
+
+/** Where its new look takes over, as a share of changing form: between the gathering and the release. */
+export const MORPH_SWITCH = 0.5;
+
+/**
+ * The two halves of changing form, each 0..1 (`k`: morphK): `gather`, drawing in on itself (in over the
+ * first fifth, held, out just before the switch), then `release`, bursting out in its new form (in just
+ * after the switch, held, eased out over the last part).
+ */
+export function morphPhases(k: number): { gather: number; release: number } {
+  const ease = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
+  return {
+    gather: Math.min(ease(k / 0.2), ease((MORPH_SWITCH + 0.04 - k) / 0.1)),
+    release: Math.min(ease((k - MORPH_SWITCH + 0.02) / 0.1), ease((1 - k) / 0.25)),
+  };
 }
 
 /**
@@ -456,7 +481,7 @@ export function bossStep(b: Boss, w: BossWorld): void {
     b.hazards = b.hazards.filter((h) => h.kind === 'tornado');
   }
   if (b.attack === 'morph') {
-    if ((b.attackT += DT) >= BOSS.morph) {
+    if ((b.attackT += DT) >= def.morph) {
       rest(b, w, rate);
       if (def.swim) b.poolT = 0; // (a swimmer stays up a while longer after)
     }
