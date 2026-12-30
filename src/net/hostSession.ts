@@ -924,6 +924,7 @@ export function teamEnds<S extends { pos: { x: number; z: number } }>(spawns: S[
 export function snapBoss(b: Boss): SnapBoss {
   return {
     k: b.kind, x: r3(b.pos.x), y: r3(b.pos.y), z: r3(b.pos.z), a: r3(b.yaw), h: b.hp, m: b.maxHp, s: b.stage, t: b.attack, u: r3(b.attackT),
+    ...(b.reach ? { r: r3(b.reach) } : {}),
     ...(b.hazards.length ? {
       hz: b.hazards.map((h) => ({
         i: h.id, k: h.kind, x: r3(h.x), y: r3(h.y), z: r3(h.z), t: r3(h.t), w: r3(h.warn), l: r3(h.life), s: r3(h.size),

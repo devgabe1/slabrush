@@ -9,7 +9,9 @@ import { formIn, type CustomBossModel } from './carillonModel';
 // one exactly where you can hit it. Dark teal scales over a pale banded belly, glowing
 // fins down its back, a heavy head with swept horns and fin-frills, burning eyes and a
 // jaw of teeth that gapes as it bites; in its last stage a lure glows on a stalk over
-// its brow. A ring of ripples where it breaks the water. Under water, it is not drawn.
+// its brow. Before its jet, a sac in its throat swells and glows (its hit box: shoot it).
+// Swimming through the flood it runs low, only its back and head above the water. A
+// ring of ripples where it breaks the water. Under water, it is not drawn.
 //
 // Its stages change it. HIGH TIDE: glowing spots light up down its neck and its fins
 // grow tall. MAELSTROM: its scales go black as the deep, its belly bands and eyes
@@ -125,6 +127,10 @@ export function buildTidecaller(): CustomBossModel {
   orb.position.set(0, 2.1, -0.75);
   lure.add(orb);
 
+  // ---- its throat sac, swelling before a jet (where its 'sac' hit box is)
+  const sac = new THREE.Mesh(new THREE.IcosahedronGeometry(0.75, 0), G(0xffd860));
+  root.add(sac);
+
   // ---- ripples where it breaks the water
   const ripple = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32), new THREE.MeshBasicMaterial({ color: 0x7affe8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
   ripple.rotation.x = -Math.PI / 2;
@@ -165,7 +171,7 @@ export function buildTidecaller(): CustomBossModel {
   const def = BOSSES.tidecaller, part = (name: string) => def.parts.find((p) => p.name === name)!;
   const pt = (b: Boss, name: string) => { const [x, y, z] = partAt(b, part(name)); return new THREE.Vector3(x, y, -z); }; // (three's -z is its forward)
   const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]);
-  let sink = 0;
+  let sink = 0, low = 0;
 
   /** The waterspout at `k` (0..1 through changing form; below 0: none), round its base at `at`. */
   const drawSpout = (k: number, stage: number, time: number, at: THREE.Vector3) => {
@@ -228,8 +234,10 @@ export function buildTidecaller(): CustomBossModel {
       // Diving: it sinks away, then is gone until it comes up again.
       const under = b.hidden || b.attack === 'submerge' || b.attack === 'emerge';
       sink = under ? Math.min(1, sink + 0.05) : Math.max(0, sink - 0.08);
+      // Swimming through the flood: low in the water, its back and head showing, cutting through it.
+      low = b.attack === 'glide' ? Math.min(1, low + 0.06) : Math.max(0, low - 0.04);
       root.visible = sink < 1;
-      root.position.y = -sink * 9;
+      root.position.y = -sink * 9 - low * 3.4;
       // The neck: from deep in the pool, through its three neck points, to the back of the head.
       const h = pt(b, 'head'), sway = Math.sin(time * 1.4) * 0.25;
       const pts = [new THREE.Vector3(0, -2, 0.6), pt(b, 'neck1'), pt(b, 'neck2'), pt(b, 'neck3'), h.clone().add(new THREE.Vector3(0, -0.2, 1.3))];
@@ -247,7 +255,7 @@ export function buildTidecaller(): CustomBossModel {
       head.position.copy(h);
       head.position.x += sway;
       const resting = b.attack === 'recover';
-      head.rotation.set(resting ? -0.15 : -0.25 + Math.sin(time * 1.1) * 0.08, Math.sin(time * 0.8) * 0.15, 0);
+      head.rotation.set(resting ? -0.15 : -0.25 + low * 0.35 + Math.sin(time * 1.1) * 0.08, Math.sin(time * 0.8) * 0.15, 0);
       // The jaw gapes as a bite winds up, snaps shut on it.
       jaw.rotation.x = b.attack === 'bite' ? 0.7 * warning : resting ? 0.15 : 0.1 + Math.sin(time * 2) * 0.05;
       // Changing form: inside the waterspout, then rearing up out of it with a roar.
@@ -259,14 +267,20 @@ export function buildTidecaller(): CustomBossModel {
       }
       drawSpout(k, b.stage, time, pt(b, 'neck1'));
       lure.visible = b.stage >= 2;
+      // The sac swells with the warning, throbbing harder as the jet comes.
+      sac.visible = b.attack === 'jet';
+      if (sac.visible) {
+        sac.position.copy(pt(b, 'sac'));
+        sac.scale.setScalar(0.5 + 0.8 * warning + 0.08 * Math.sin(time * (8 + warning * 16)));
+      }
       orb.rotation.y = time * 2;
       // Flash when hit; its fins and eyes flare as it winds up.
       for (const m of lit) { const base = m.userData.base as THREE.Color; m.emissive.setRGB(flash ? 0.85 : base.r, flash ? 0.85 : base.g + warning * 0.1, flash ? 0.85 : base.b + warning * 0.12); }
       const flare = 0.8 + 0.2 * Math.sin(time * 4) + warning * 0.8 * (0.6 + 0.4 * Math.sin(time * 24));
       for (const g of glow) g.mat.color.copy(g.own).multiplyScalar(flash ? 1.6 : flare);
-      ripple.position.set(pts[1].x, 0.05 + sink * 9, pts[1].z);
+      ripple.position.set(pts[1].x, 0.05 + (def.swim!.flood[b.stage] ?? 0) + sink * 9 + low * 3.4, pts[1].z); // (on the flood, once there is one)
       whirl.position.copy(ripple.position);
-      ripple.scale.setScalar(1 + 0.15 * Math.sin(time * 3));
+      ripple.scale.setScalar(1 + 0.15 * Math.sin(time * 3) + low * 0.8);
     },
     dispose() {
       root.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });

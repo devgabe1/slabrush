@@ -515,7 +515,7 @@ export class ClientSession implements Session, SimView {
       this.boss = {
         kind: bb.k, pos: v3(lerp(from.x, bb.x, t), lerp(from.y, bb.y, t), lerp(from.z, bb.z, t)), yaw: lerpAngle(from.a, bb.a, t),
         hp: bb.h, maxHp: bb.m, stage: bb.s, attack: bb.t, attackT: lerp(from.u, bb.u, k), cooldown: 0, target: -1, players: 0,
-        nextHazard: 0, last: [], angle: 0,
+        nextHazard: 0, last: [], angle: 0, ...(bb.r ? { reach: bb.r } : {}),
         // What it has set loose, between the two snapshots (a new one as the newer snapshot has it).
         hazards: (bb.hz ?? []).map((hb) => {
           const ha = ba?.hz?.find((q) => q.i === hb.i) ?? hb;

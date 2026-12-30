@@ -275,5 +275,5 @@ export type SimEvent =
    * BOSS rooms: what the boss did. windup: a move's warning starts (`move`); cast: it lets go; slam: its fists hit the
    * floor; impact: a slab, drop or slag blob bursts (`radius`); fizzle: a slag blob cools off; stage: a new stage (`stage`); down: beaten.
    */
-  | { t: 'boss'; kind: 'windup' | 'cast' | 'slam' | 'impact' | 'strike' | 'fizzle' | 'stage' | 'down' | 'toll' | 'geyser' | 'submerge' | 'emerge'; pos: Vec3; stage?: number; move?: BossMove; radius?: number } // strike: lightning; toll: the bell; submerge / emerge: a swimmer going down / coming up
+  | { t: 'boss'; kind: 'windup' | 'cast' | 'slam' | 'impact' | 'strike' | 'fizzle' | 'stage' | 'down' | 'toll' | 'geyser' | 'submerge' | 'emerge' | 'stun'; pos: Vec3; stage?: number; move?: BossMove; radius?: number } // strike: lightning; toll: the bell; submerge / emerge: a swimmer going down / coming up (or setting off through the flood, and there); stun: choked, its head crashing down
   | { t: 'revive'; kind: 'down' | 'up'; player: number; by: number; pos: Vec3 }; // BOSS rooms: knocked down, or picked up (by: who did it, -1 = the boss's next stage)

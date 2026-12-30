@@ -1,7 +1,7 @@
 import { BOSSES, REVIVE, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../config/boss';
 import { PLAYER } from '../config/game';
 import { v3, type Vec3 } from '../core/vec';
-import { bossParts, cogAt, fromBossFrame, handAngles, spinAngle, squeezeRadius, toBossFrame, waveAt, type Boss, type Hazard } from './boss';
+import { bossParts, cogAt, glideAt, inRingGap, ringOf, fromBossFrame, handAngles, spinAngle, squeezeRadius, toBossFrame, waveAt, type Boss, type Hazard } from './boss';
 import { allies, type Player } from './types';
 import type { World } from './world';
 
@@ -84,12 +84,6 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
       case 'slag':
         if (Math.hypot(x - h.x, z - h.z) < 3.5) return true;
         break;
-      case 'toll': {
-        // The bell is coming: anywhere outside a quiet circle.
-        const quiet = boss.hazards.filter((q) => q.kind === 'quiet');
-        if (!quiet.some((q) => Math.hypot(x - q.x, z - q.z) <= q.size - 0.6)) return true;
-        break;
-      }
       case 'pendulum': {
         // Anywhere in the pendulum's lane, along the whole of its swing.
         const pd = (def.moves as CarillonMoves).pendulum;
@@ -117,6 +111,23 @@ export function inDanger(boss: Boss, x: number, y: number, z: number, reaction: 
       case 'bubbles':
         if (Math.abs(x - h.x) <= h.size + 1 && Math.abs(z - h.z) <= h.size + 1) return true;
         break;
+      case 'breaker': // (outside its line while a breaker is coming in: in towards the middle)
+        if (h.t < h.warn + 3 && Math.max(Math.abs(x), Math.abs(z)) > (def.moves as TideMoves).breaker.stop - 1) return true;
+        break;
+      case 'lap': { // (on the ring it is about to race round)
+        const r = Math.hypot(x - h.x, z - h.z);
+        if (Math.abs(r - h.size) < (def.moves as TideMoves).lap.width / 2 + 1.5 && y < floor + 2.5) return true;
+        break;
+      }
+      case 'tail': // (where its tail is about to come down)
+        if (h.t < h.warn + 0.2 && Math.hypot(x - h.x, z - h.z) <= h.size + 1.2) return true;
+        break;
+      case 'jet': {
+        // Where the jet comes down (high ground too), and a margin round it: it chases after its target.
+        const jt = (def.moves as TideMoves).jet;
+        if (Math.abs(y - h.y) < 2.6 && Math.hypot(x - (h.fx ?? h.x), z - (h.fz ?? h.z)) < jt.radius + 2) return true;
+        break;
+      }
       case 'lane': {
         // Within the dive's lane (a segment from (fx, fz) to (x, z)).
         const ax = h.fx ?? h.x, az = h.fz ?? h.z, dx = h.x - ax, dz = h.z - az, len2 = dx * dx + dz * dz || 1;
@@ -158,7 +169,8 @@ export function mustJump(boss: Boss, p: Player, reaction: number): boolean {
     switch (h.kind) {
       case 'ring': {
         if (h.t < h.warn) break; // (the next in a train of them: not out yet)
-        const rg = (def.moves as FoundryMoves).slam.ring, dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+        const rg = ringOf(boss.kind), dx = p.pos.x - h.x, dz = p.pos.z - h.z, d = Math.hypot(dx, dz) || 1;
+        if (inRingGap(h, rg.opening, p.pos.x, p.pos.z)) break; // (in the bell's gap: it passes by)
         const towards = -(p.vel.x * dx + p.vel.z * dz) / d; // running in to meet it
         if (due(d - h.size, rg.speed + towards, rg.width / 2)) return true;
         break;
@@ -209,8 +221,11 @@ export function safeSpot(boss: Boss, p: Player, reaction: number, ground: (x: nu
       cands.push(v3(p.pos.x + Math.cos(a) * r, p.pos.y, p.pos.z + Math.sin(a) * r));
     }
   }
-  // Quiet circles (the bell is coming), and high ground (the tide is).
-  for (const q of boss.hazards) if (q.kind === 'quiet') cands.push(v3(q.x, def.arena.floor, q.z));
+  // Inside a breaker's line (the middle of the temple), and high ground (the tide is coming).
+  const bk = (def.moves as TideMoves).breaker;
+  if (bk && boss.hazards.some((h) => h.kind === 'breaker')) {
+    for (let k = 0; k < 12; k++) { const a = (k / 12) * Math.PI * 2; cands.push(v3(Math.cos(a) * (bk.stop - 2.5), def.arena.floor, Math.sin(a) * (bk.stop - 2.5))); }
+  }
   for (const [rx, ry, rz] of def.refuges ?? []) cands.push(v3(rx, ry, rz));
   // The STORMWING's platforms, and the bridges between them (halfway between two that are a bridge apart).
   const ps = def.arena.platforms ?? [];
@@ -298,7 +313,8 @@ export function standOff(boss: Boss, p: Player, melee: boolean): Vec3 {
 /**
  * Dodging what is aimed at this bot in particular: a lightning mark following it (run
  * one steady way while it follows; once it locks, straight away from it) and feathers
- * flying at it (a sidestep across their line). Null: nothing to dodge.
+ * flying at it (a sidestep across their line), a jet of water after it (across it, the same way
+ * round), and the TIDECALLER swimming at it through the flood (off its path). Null: nothing to dodge.
  */
 export function dodge(boss: Boss, p: Player, reaction: number, ground: (x: number, y: number, z: number) => boolean): Vec3 | null {
   const def = BOSSES[boss.kind];
@@ -319,6 +335,23 @@ export function dodge(boss: Boss, p: Player, reaction: number, ground: (x: numbe
     }
     // Locked: away from the mark.
     return tryWay(Math.atan2(p.pos.z - h.z, p.pos.x - h.x), h.size + 2.5);
+  }
+  for (const h of boss.hazards) {
+    // A jet of water chasing it: keep running, away from where it comes down (it is slower than a run).
+    if (h.kind !== 'jet' || h.target !== p.id || noticed(h, reaction) < 0) continue;
+    const lx = h.fx ?? h.x, lz = h.fz ?? h.z, d = Math.hypot(p.pos.x - lx, p.pos.z - lz);
+    if (d > 6) continue;
+    const side = p.id % 2 ? 0.5 : -0.5; // (a little to one side, so it does not run into a wall straight away)
+    return tryWay(Math.atan2(p.pos.z - lz, p.pos.x - lx) + side, 6);
+  }
+  // The serpent swimming at it through the flood: off its path, to the side.
+  if (boss.attack === 'glide' && boss.glide) {
+    const g = boss.glide, k = Math.min(1, boss.attackT / g.dur);
+    for (const ahead of [0.1, 0.25, 0.4]) {
+      const at = glideAt(g, Math.min(1, k + ahead));
+      if (Math.hypot(p.pos.x - at.x, p.pos.z - at.z) > 4.5) continue;
+      return tryWay(Math.atan2(p.pos.z - at.z, p.pos.x - at.x), 5);
+    }
   }
   for (const h of boss.hazards) {
     if (h.kind !== 'feather' || noticed(h, reaction) < 0) continue;
@@ -343,8 +376,8 @@ export function waveComing(boss: Boss, p: Player, near = 4): boolean {
   if (p.pos.y > floor + 1.2) return false;
   for (const h of boss.hazards) {
     if (h.kind === 'ring' && h.t >= h.warn) {
-      const rg = (def.moves as FoundryMoves).slam.ring, ahead = Math.hypot(p.pos.x - h.x, p.pos.z - h.z) - h.size;
-      if (ahead > -rg.width && ahead < near) return true;
+      const rg = ringOf(boss.kind), ahead = Math.hypot(p.pos.x - h.x, p.pos.z - h.z) - h.size;
+      if (ahead > -rg.width && ahead < near && !inRingGap(h, rg.opening, p.pos.x, p.pos.z)) return true;
     } else if (h.kind === 'hands' && h.t >= h.warn) {
       // A clock hand about to pass: stand and jump it, or crouch under it.
       const r = Math.hypot(p.pos.x - h.x, p.pos.z - h.z), hd = (def.moves as CarillonMoves).hands;

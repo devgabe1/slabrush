@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { BOSSES, type BossId } from '../config/boss';
-import { MORPH_SWITCH, cogAt, fromBossFrame, handAngles, morphK, morphPhases, partAt, partShown, pendulumAt, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
+import { MORPH_SWITCH, cogAt, fromBossFrame, handAngles, morphK, morphPhases, partAt, partShown, pendulumAt, ringOf, slabAt, spinAngle, squeezeRadius, tideLevel, waveAt, windupOf, type Boss, type Hazard } from '../sim/boss';
 import { buildStormwing, drawArcs, morphStorm, transformStorm, type StormwingModel } from './stormwingModel';
 import { buildCarillon, formIn, type CustomBossModel } from './carillonModel';
 import { buildTidecaller } from './tidecallerModel';
@@ -53,8 +53,11 @@ function floorRing(inner: number, color: number): THREE.Mesh {
 }
 
 /** An open-ended wall round a circle, radius 1 and height 1 (scale it). */
-function wallRing(color: number, opacity: number): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(1, 1, 1, 64, 1, true);
+/** A wall round a circle, 1 m across and high. `gap`: an opening `gap[1]` radians wide, centred on the angle `gap[0]` (from +z towards +x). */
+function wallRing(color: number, opacity: number, gap?: [number, number]): THREE.Mesh {
+  const geo = gap
+    ? new THREE.CylinderGeometry(1, 1, 1, 64, 1, true, gap[0] + gap[1] / 2, Math.PI * 2 - gap[1])
+    : new THREE.CylinderGeometry(1, 1, 1, 64, 1, true);
   geo.translate(0, 0.5, 0);
   return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }));
 }
@@ -63,6 +66,13 @@ const basic = (color: number, opacity = 1) =>
   new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthWrite: opacity >= 1, side: THREE.DoubleSide });
 
 interface HazardView { root: THREE.Object3D; parts: THREE.Mesh[] }
+
+/** A charged platform: how high its storm cloud hangs (m above the floor), and how many lightning pieces it may draw at once. */
+const CHARGE_CLOUD = 12;
+const CHARGE_PIECES = 64;
+/** The storm cloud's puffs: where each sits (in platform half widths across, metres up) and how big it is. */
+const CLOUD_PUFFS = [[0, 0, 0, 1], [0.7, 0.3, 0.2, 0.7], [-0.6, -0.2, 0.4, 0.75], [0.1, 0.25, -0.7, 0.65], [-0.3, 0.6, -0.1, 0.6]] as const;
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class BossView {
   readonly group = new THREE.Group();
@@ -98,6 +108,11 @@ export class BossView {
     /** Fire blasting up out of its shoulder vents as they burst open going into MELTDOWN. */
     jets: THREE.Mesh[];
   } | null = null;
+  /** A swimmer's temple flooding for good, stage by stage (swim.flood): the water's surface, and how high it has risen so far. */
+  private flood: THREE.Mesh | null = null;
+  private floodAt = 0;
+  /** Render-only randomness (the flicker of lightning): never the simulation's. */
+  private rand = (): number => (this.seed = (this.seed * 16807) % 2147483647) / 2147483647;
 
   constructor(kind: BossId) {
     this.kind = kind;
@@ -138,6 +153,13 @@ export class BossView {
         seam.rotation.z = x * 0.3;
         this.body.add(seam);
       }
+    }
+    if (def.swim) {
+      const geo = new THREE.PlaneGeometry(def.arena.half * 2, def.arena.half * 2);
+      geo.rotateX(-Math.PI / 2);
+      this.flood = new THREE.Mesh(geo, basic(0x3aa8b8, 0.35));
+      this.flood.visible = false;
+      this.world.add(this.flood);
     }
     this.slamMark = floorRing(0.82, WARN);
     this.slamMark.scale.setScalar(def.moves.slam?.fist ?? 1);
@@ -348,7 +370,7 @@ export class BossView {
     const molten = this.molten;
     for (const p of this.parts) {
       const part = def.parts[p.index];
-      p.mesh.visible = partShown(part, b.stage);
+      p.mesh.visible = partShown(part, b.stage, b.attack);
       const [x, y, z] = partAt(b, part);
       p.mesh.position.set(x, y, -z);
       // Wings beat (only the drawing: the hit box stays put, a wing's width either way).
@@ -403,6 +425,14 @@ export class BossView {
       for (const m of this.forge.jets) m.visible = false;
       this.forge.plate.visible = false;
       if (morphing) this.molten = this.forgeMorph(this.forge, b, mk, time);
+    }
+    // The flood: the water rises slowly to this stage's level, and stays.
+    if (this.flood && def.swim) {
+      const want = def.swim.flood[b.stage] ?? 0;
+      this.floodAt += Math.max(-dt * 0.2, Math.min(dt * 0.2, want - this.floodAt));
+      this.flood.visible = this.floodAt > 0.01;
+      this.flood.position.set(0, def.arena.floor + this.floodAt, 0);
+      (this.flood.material as THREE.MeshBasicMaterial).opacity = 0.32 + 0.05 * Math.sin(time * 1.5);
     }
     this.drawHazards(b, time);
   }
@@ -478,9 +508,25 @@ export class BossView {
       switch (h.kind) {
         case 'ring': // a low glowing wall rolling outwards (the next in a train of them hidden until it goes)
           a.position.set(h.x, floor, h.z);
-          a.scale.set(h.size, def.moves.slam!.ring.height, h.size);
+          a.scale.set(h.size, ringOf(b.kind).height, h.size);
           a.visible = live;
           am.opacity = 0.85 * (1 - Math.min(1, (h.t - h.warn) / 5));
+          if (c) {
+            // THE CARILLON's: the hour it leaves open, lit on the floor ahead of the ring only (so the
+            // strokes' gaps never pile up): faint just before the stroke, brighter as it rolls out.
+            const far = half * Math.SQRT2, from = Math.max(h.size, ringOf(b.kind).start);
+            c.position.set(h.x, floor + 0.06, h.z);
+            c.visible = h.t >= h.warn - 0.8 && from < far - 0.5;
+            if (c.visible && Math.abs((c.userData.from ?? -1) - from) > 0.2) {
+              // (rebuilt as the ring moves on: its inner edge follows the ring)
+              const op = ringOf(b.kind).opening, geo = new THREE.RingGeometry(from, far, 24, 1, h.axis! - Math.PI / 2 - op / 2, op);
+              geo.rotateX(-Math.PI / 2);
+              c.geometry.dispose();
+              c.geometry = geo;
+              c.userData.from = from;
+            }
+            (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.4 : 0.12 + 0.12 * pulse;
+          }
           break;
         case 'slab':
         case 'drop': { // the mark where it lands, filling in; the thing itself coming down
@@ -532,11 +578,8 @@ export class BossView {
           am.opacity = (0.3 + 0.5 * warnK) * (0.6 + 0.4 * pulse);
           break;
         }
-        case 'charge': // a platform crackling, then blazing with current
-          a.position.set(h.x, floor + 0.05, h.z);
-          a.scale.set(h.size * 2, 1, h.size * 2);
-          am.color.setHex(live ? 0xd8f4ff : 0x9ae8ff);
-          am.opacity = live ? 0.55 + 0.35 * Math.sin(time * 37 + h.id) : 0.12 + 0.35 * warnK * pulse;
+        case 'charge': // a storm cloud gathering over a platform, sparks crawling on it; then lightning striking it
+          this.drawCharge(v, h, floor, live, warnK, time, pulse);
           break;
         case 'gust': { // streaks of wind showing which way it blows
           a.position.set(0, floor + 2, 0);
@@ -573,13 +616,6 @@ export class BossView {
           a.rotation.y = -ang.low; // (three turns the other way round)
           c.rotation.y = -ang.high;
           for (const m of [am, c.material as THREE.MeshBasicMaterial]) m.opacity = live ? 0.95 : 0.2 + 0.35 * warnK * pulse;
-          break;
-        }
-        case 'quiet': { // a quiet circle: calm light on the floor and a faint column over it
-          for (const m of v.parts) m.position.set(h.x, floor, h.z);
-          a.scale.setScalar(h.size);
-          c.scale.set(h.size, 6, h.size);
-          am.opacity = 0.3 + 0.15 * Math.sin(time * 4);
           break;
         }
         case 'pendulum': { // the blade, swinging on its rod from high above; its lane marked on the floor
@@ -641,6 +677,66 @@ export class BossView {
           (c.material as THREE.MeshBasicMaterial).opacity = live ? 0.6 : 0.2 * warnK;
           break;
         }
+        case 'breaker': { // the water churning along the walls while it warns, its line glowing; then the wall of water rolling in
+          const bk = BOSSES[b.kind].moves.breaker!, walls = v.parts.slice(0, 4), lines = v.parts.slice(4);
+          const at = live ? h.size : half - 0.3, tall = live ? bk.height : 0.4 + 0.5 * warnK * pulse, thick = live ? 1.4 : 0.6;
+          walls.forEach((m, i) => {
+            const alongX = i < 2, s = i % 2 ? -1 : 1;
+            m.position.set(alongX ? 0 : s * at, floor + tall / 2, alongX ? s * at : 0);
+            m.scale.set(alongX ? at * 2 : thick, tall, alongX ? thick : at * 2);
+            (m.material as THREE.MeshBasicMaterial).opacity = live ? 0.75 : 0.5;
+          });
+          lines.forEach((m, i) => {
+            const alongX = i < 2, s = i % 2 ? -1 : 1;
+            m.position.set(alongX ? 0 : s * bk.stop, floor + 0.08, alongX ? s * bk.stop : 0);
+            m.scale.set(alongX ? bk.stop * 2 : 0.3, 0.12, alongX ? 0.3 : bk.stop * 2);
+            m.visible = h.size > bk.stop + 0.2;
+            (m.material as THREE.MeshBasicMaterial).opacity = 0.5 + 0.4 * pulse;
+          });
+          break;
+        }
+        case 'lap': { // the ring it will race round, glowing while it warns, fading as it goes
+          a.position.set(h.x, floor + 0.07, h.z);
+          am.opacity = live ? 0.25 * (1 - Math.min(1, (h.t - h.warn) / Math.max(0.1, h.life))) : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
+          break;
+        }
+        case 'tail': { // its tail rising out of its pool while it warns, then slamming down flat
+          const [stem, left, right, mark] = v.parts;
+          const top = live ? Math.max(0, 6 * (1 - (h.t - h.warn) / 0.25)) : -2 + 8 * Math.min(1, warnK * 1.3);
+          const turn = b.yaw;
+          stem.position.set(h.x, floor - 2, h.z);
+          stem.scale.set(1, Math.max(0.01, top + 2), 1);
+          stem.rotation.y = turn;
+          for (const f of [left, right]) {
+            f.position.set(h.x, floor + top + 0.1, h.z);
+            f.rotation.set(0, turn, Math.sin(time * 6) * 0.12 * (live ? 0 : 1)); // (it sways, raised)
+          }
+          stem.visible = left.visible = right.visible = top > -1.9;
+          // Where it comes down.
+          mark.position.set(h.x, floor + 0.06, h.z);
+          mark.scale.setScalar(h.size);
+          (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0 : (0.2 + 0.4 * warnK) * (0.7 + 0.3 * pulse);
+          break;
+        }
+        case 'jet': { // a ring where it will come down; then the jet itself, from its mouth down onto that spot, splashing
+          const [fall, splash, mark] = v.parts;
+          const jt = BOSSES[b.kind].moves.jet!, lx = h.fx ?? h.x, lz = h.fz ?? h.z;
+          const jaw = BOSSES[b.kind].parts.find((q) => q.name === 'jaw')!, [jx, jy, jz] = partAt(b, jaw);
+          const mouth = fromBossFrame(b, jx, jy, jz + 1.2);
+          const p1 = new THREE.Vector3(lx, h.y + 0.3, lz), from = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
+          const d = p1.clone().sub(from), len = d.length();
+          fall.position.copy(from);
+          fall.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
+          fall.scale.set(1.1, 1.1, len);
+          splash.position.set(lx, h.y, lz);
+          splash.scale.set(jt.radius * (0.95 + 0.08 * Math.sin(time * 30 + h.id)), 0.9 + 0.3 * Math.sin(time * 23), jt.radius * (0.95 + 0.08 * Math.sin(time * 27)));
+          fall.visible = splash.visible = live;
+          (splash.material as THREE.MeshBasicMaterial).opacity = (fall.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.2 * Math.sin(time * 41);
+          mark.position.set(lx, h.y + 0.06, lz);
+          mark.scale.setScalar(jt.radius);
+          (mark.material as THREE.MeshBasicMaterial).opacity = live ? 0.5 : 0.3 + 0.5 * warnK * pulse;
+          break;
+        }
         case 'bubbles': { // bubbles boiling up where it is about to surface
           v.parts.forEach((m, i) => {
             const k = ((time * 1.3 + i * 0.37) % 1);
@@ -649,9 +745,6 @@ export class BossView {
           });
           break;
         }
-        case 'toll':
-          a.visible = false; // (the quiet circles are its mark)
-          break;
         case 'squeeze': { // a wall of fire round the arena, closing in
           const r = live ? squeezeRadius(b.kind, h) : h.size;
           a.position.set(h.x, floor, h.z);
@@ -669,11 +762,92 @@ export class BossView {
     }
   }
 
+  /**
+   * A charged platform. While it warns, a dark cloud gathers right over it and
+   * sparks crawl over the stone, more and more of them. Once it is live, bolts
+   * come down from the cloud onto it, flickering, arcs run across it and the
+   * cloud lights up: you can see from anywhere which platforms not to stand on.
+   */
+  private drawCharge(v: HazardView, h: Hazard, floor: number, live: boolean, warnK: number, time: number, pulse: number): void {
+    const [glow, ...rest] = v.parts;
+    const puffs = rest.slice(0, CLOUD_PUFFS.length), pieces = rest.slice(CLOUD_PUFFS.length);
+    const r = this.rand, top = floor + 0.12;
+    const gm = glow.material as THREE.MeshBasicMaterial;
+    glow.position.set(h.x, floor + 0.05, h.z);
+    glow.scale.set(h.size * 2, 1, h.size * 2);
+    gm.color.setHex(live ? 0xd8f4ff : 0x9ae8ff);
+    gm.opacity = live ? 0.45 + 0.35 * Math.sin(time * 37 + h.id) : 0.1 + 0.3 * warnK * pulse;
+    // The cloud: puffs gathering (growing, darkening) while it warns, lit from inside once it strikes.
+    const lit = live && r() < 0.35;
+    const grow = 0.5 + 0.5 * warnK;
+    puffs.forEach((m, i) => {
+      const [ox, oy, oz, size] = CLOUD_PUFFS[i];
+      const turn = time * 0.25 + h.id, c = Math.cos(turn), s = Math.sin(turn);
+      const px = (ox * c - oz * s) * h.size * grow, pz = (ox * s + oz * c) * h.size * grow;
+      m.position.set(h.x + px, floor + CHARGE_CLOUD + oy * 1.5, h.z + pz);
+      m.scale.set(h.size * 0.9 * size * grow, 1.3 * size * grow, h.size * 0.9 * size * grow);
+      m.rotation.y = turn * (i % 2 ? 1 : -1);
+      const pm = m.material as THREE.MeshBasicMaterial;
+      pm.color.setHex(lit ? 0xb8dcff : i % 2 ? 0x2e3546 : 0x232836);
+      pm.opacity = live ? 0.95 : 0.15 + 0.75 * warnK;
+    });
+
+    let used = 0;
+    // A jagged line from `a` to `b` in `n` pieces, each a thin box (lines are a pixel wide: lost at the game's low resolution).
+    const bolt = (a: THREE.Vector3, b: THREE.Vector3, n: number, jag: number, thick: number) => {
+      let prev = a.clone();
+      for (let i = 1; i <= n && used < pieces.length; i++) {
+        const p = a.clone().lerp(b, i / n);
+        if (i < n) { p.x += (r() - 0.5) * jag * 2; p.z += (r() - 0.5) * jag * 2; p.y += (r() - 0.5) * jag * 0.5; }
+        const m = pieces[used++], d = p.clone().sub(prev), len = d.length();
+        m.position.copy(prev).add(p).multiplyScalar(0.5);
+        m.quaternion.setFromUnitVectors(Z_AXIS, d.divideScalar(len || 1));
+        m.scale.set(thick, thick, len);
+        m.visible = true;
+        prev = p;
+      }
+    };
+    const onTop = (edge = 0.85) => new THREE.Vector3(h.x + (r() - 0.5) * 2 * h.size * edge, top, h.z + (r() - 0.5) * 2 * h.size * edge);
+    const spark = (n: number) => {
+      for (let k = 0; k < n; k++) {
+        const a = onTop(), ang = r() * Math.PI * 2, len = 1 + r() * 2;
+        const b = new THREE.Vector3(a.x + Math.cos(ang) * len, top, a.z + Math.sin(ang) * len);
+        bolt(a, b, 4, 0.35, 0.07);
+      }
+    };
+    if (!live) {
+      // Crackling: a spark now and then at first, a fizz of them just before it goes live.
+      if (r() < 0.25 + 0.75 * warnK) spark(1 + Math.floor(warnK * 4));
+    } else {
+      // Bolts from the cloud down onto the stone (not every frame: lightning flickers), and current across it.
+      const strikes = r() < 0.75 ? 1 + Math.floor(r() * 3) : 0;
+      for (let k = 0; k < strikes; k++) {
+        const from = new THREE.Vector3(h.x + (r() - 0.5) * h.size, floor + CHARGE_CLOUD - 0.5, h.z + (r() - 0.5) * h.size);
+        const to = onTop();
+        bolt(from, to, 10, 1.1, 0.16);
+        // A fork splitting off partway down, dying out in the air.
+        const at = from.clone().lerp(to, 0.3 + 0.3 * r());
+        bolt(at, at.clone().add(new THREE.Vector3((r() - 0.5) * 6, -3 - r() * 3, (r() - 0.5) * 6)), 4, 0.6, 0.08);
+      }
+      spark(3);
+    }
+    for (let i = used; i < pieces.length; i++) pieces[i].visible = false;
+  }
+
   private makeHazard(h: Hazard): HazardView {
     const root = new THREE.Group();
     const parts: THREE.Mesh[] = [];
     switch (h.kind) {
-      case 'ring': parts.push(wallRing(HOT, 0.85)); break;
+      case 'ring':
+        // (the FOUNDRY's shockwave glows hot; the TIDECALLER's is water from its tail)
+        if (h.axis === undefined) { parts.push(wallRing(this.kind === 'tidecaller' ? 0xa8eef8 : HOT, 0.85)); break; }
+        {
+          // THE CARILLON's bell: a ring of sound, pale gold, open at the hour; and that hour lit on the floor
+          // (its shape is made as it is drawn: see the ring in drawHazards).
+          const rg = ringOf(this.kind);
+          parts.push(wallRing(0xfff0b8, 0.85, [h.axis, rg.opening]), new THREE.Mesh(new THREE.BufferGeometry(), basic(0xfff6d8, 0.35)));
+        }
+        break;
       case 'slab':
         // (a slab of hot metal; the TIDECALLER's is a glob of water)
         parts.push(this.kind === 'tidecaller'
@@ -701,9 +875,16 @@ export class BossView {
       case 'feather': parts.push(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 1.1), basic(0xc8d8f0))); break;
       case 'bolt': parts.push(floorRing(0.7, 0x9ae8ff)); break;
       case 'charge': {
+        // The glow on the stone, the storm cloud over it, and the pieces its lightning is drawn with.
         const geo = new THREE.PlaneGeometry(1, 1);
         geo.rotateX(-Math.PI / 2);
         parts.push(new THREE.Mesh(geo, basic(0x9ae8ff, 0.3)));
+        for (let i = 0; i < CLOUD_PUFFS.length; i++) parts.push(new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), basic(0x262c3a, 0.5)));
+        for (let i = 0; i < CHARGE_PIECES; i++) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0xeef8ff, 0.95));
+          m.visible = false;
+          parts.push(m);
+        }
         break;
       }
       case 'gust': {
@@ -747,14 +928,6 @@ export class BossView {
         }
         break;
       }
-      case 'quiet': {
-        const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), basic(0xd8f0ff, 0.35));
-        const col = wallRing(0xd8f0ff, 0.12);
-        parts.push(disc, col, floorRing(0.9, 0xffffff));
-        parts[parts.length - 1].scale.setScalar(h.size);
-        break;
-      }
-      case 'toll': parts.push(new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), basic(0xffffff))); break;
       case 'pendulum': {
         const pd = BOSSES[this.kind].moves.pendulum!;
         const blade = new THREE.Mesh(new THREE.BoxGeometry(pd.width, 3.6, h.size), new THREE.MeshLambertMaterial({ color: 0x8a8a96, emissive: 0x2a1a0a }));
@@ -788,6 +961,41 @@ export class BossView {
         const inner = new THREE.Mesh(new THREE.RingGeometry(0.3, 1, 32, 1, 0, Math.PI * 1.3), basic(0xd8ffff, 0.6));
         outer.rotation.x = inner.rotation.x = -Math.PI / 2;
         parts.push(outer, inner);
+        break;
+      }
+      case 'breaker': {
+        // Four walls of water (one along each side of the temple's square), and four glowing strips marking its line.
+        for (let i = 0; i < 4; i++) parts.push(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0x9ae8f0, 0.7)));
+        for (let i = 0; i < 4; i++) parts.push(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), basic(0xe8fff8, 0.7)));
+        break;
+      }
+      case 'lap': {
+        // The ring it will race round, a band on the floor as wide as it is (its radius never changes).
+        const w = BOSSES[this.kind].moves.lap!.width / 2, geo = new THREE.RingGeometry(Math.max(0.1, h.size - w), h.size + w, 96);
+        geo.rotateX(-Math.PI / 2);
+        parts.push(new THREE.Mesh(geo, basic(0x9ae8f0, 0.4)));
+        break;
+      }
+      case 'tail': {
+        // Its tail rising out of the pool behind it: the stem and the flukes swept up and out, as a whale's.
+        const stem = new THREE.BoxGeometry(1.1, 1, 1.4);
+        stem.translate(0, 0.5, 0);
+        const blade = (side: number) => {
+          const g = new THREE.BoxGeometry(2.3, 0.32, 1.3);
+          g.translate(side * 1.1, 0, 0);
+          g.rotateZ(side * 0.4);
+          return g;
+        };
+        parts.push(new THREE.Mesh(stem, basic(0x1e5a5a)), new THREE.Mesh(blade(-1), basic(0x2a7a74)), new THREE.Mesh(blade(1), basic(0x2a7a74)), floorRing(0.75, 0x9ae8f0));
+        break;
+      }
+      case 'jet': {
+        // The jet falling from its mouth (a box stretched from there to where it lands), its splash, and a ring where it lands.
+        const fall = new THREE.BoxGeometry(1, 1, 1);
+        fall.translate(0, 0, 0.5);
+        const splash = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true);
+        splash.translate(0, 0.5, 0);
+        parts.push(new THREE.Mesh(fall, basic(0xd8f8ff, 0.8)), new THREE.Mesh(splash, basic(0xd8f8ff, 0.7)), floorRing(0.8, 0x9ae8f0));
         break;
       }
       case 'bubbles':

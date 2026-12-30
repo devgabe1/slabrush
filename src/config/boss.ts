@@ -28,6 +28,8 @@ export interface BossPart {
   glow?: boolean;
   from?: number;
   until?: number;
+  /** Only there while it winds up one of these moves (the TIDECALLER's throat sac, swelling before its jet). */
+  during?: BossMove[];
 }
 
 /**
@@ -38,9 +40,9 @@ export interface BossPart {
 export type BossMove = 'slam' | 'throw' | 'wave' | 'tiles' | 'rain' | 'slag' | 'squeeze'
   | 'dive' | 'feathers' | 'lightning' | 'charge' | 'gust' | 'spin'
   | 'hands' | 'toll' | 'pendulum' | 'cogs'
-  | 'bite' | 'spit' | 'geyser' | 'tide' | 'whirl';
+  | 'bite' | 'spit' | 'geyser' | 'tide' | 'whirl' | 'tail' | 'jet' | 'breaker' | 'lap';
 export const BOSS_MOVES: readonly BossMove[] = ['slam', 'throw', 'wave', 'tiles', 'rain', 'slag', 'squeeze', 'dive', 'feathers', 'lightning', 'charge', 'gust', 'spin',
-  'hands', 'toll', 'pendulum', 'cogs', 'bite', 'spit', 'geyser', 'tide', 'whirl'];
+  'hands', 'toll', 'pendulum', 'cogs', 'bite', 'spit', 'geyser', 'tide', 'whirl', 'tail', 'jet', 'breaker', 'lap'];
 
 /** The FOUNDRY's moves. Damage is per hit (per `tick` seconds for what burns); counts grow by `more` for every two players after the first. */
 export interface FoundryMoves {
@@ -100,10 +102,15 @@ export interface CarillonMoves {
   hands: { windup: number; warn: number; live: number; inner: number; outer: number; hourOuter: number; width: number;
     low: { y0: number; y1: number; speed: number }; high: { y0: number; y1: number; speed: number }; damage: number; faster: number[] };
   /**
-   * Quiet circles light up on the floor (`radius` m), one within `reach` m of every player (never under
-   * them: they must move) and `circles` more at least; then the bell tolls, and hurts everyone not standing in one.
+   * The bell strikes the hour: `strikes[stage]` times, `every` seconds apart. Each strike sends a ring
+   * of sound rolling out over the floor from the tower (`speed` m/s, `height` m high, `width` m thick),
+   * with a gap `opening` radians wide where the clock's hour points. Jump it, or stand in the gap:
+   * either works from anywhere, so it never asks you to be somewhere another move keeps you from.
+   * (It replaced a toll that spared only those standing in marked circles: pinned in place, too often
+   * the circles lay where the hands, the pendulum or the cogs were.)
    */
-  toll: { windup: number; warn: number; circles: number; more: number; radius: number; reach: number; damage: number; push: number };
+  toll: { windup: number; warn: number; strikes: number[]; every: number; speed: number; width: number; height: number;
+    opening: number; damage: number; push: number };
   /** A giant pendulum blade swings back and forth across a lane of the plaza (`period` s a swing, `swing` m each way). */
   pendulum: { windup: number; warn: number; live: number; period: number; swing: number; length: number; width: number; damage: number; push: number };
   /** Cog wheels roll out from the tower along marked lines, at `speed` m/s: too tall to jump, sidestep them. */
@@ -115,7 +122,12 @@ export interface TideMoves {
   /** It rears back while a lane is marked from its pool to a player, then lunges its head down it; its head then rests on the floor. */
   bite: { windup: number; reach: number; width: number; damage: number; push: number; recover: number };
   /** Globs of water spat at players, landing on marks `flight` seconds ahead. */
-  spit: { windup: number; flight: number; radius: number; damage: number; count: number; more: number };
+  /**
+   * A volley of water spat at players, landing `flight` seconds later: for each player, `globs` in a line
+   * along where they are heading, out to where they will be `lead` seconds on at the speed they are going.
+   * Walk on steadily and you walk into them: stop, or turn.
+   */
+  spit: { windup: number; flight: number; radius: number; damage: number; count: number; more: number; globs: number; lead: number };
   /** Marks under players; then geysers erupt, throwing whoever is on one into the air. */
   geyser: { windup: number; warn: number; radius: number; launch: number; damage: number; count: number; more: number };
   /**
@@ -125,6 +137,38 @@ export interface TideMoves {
   tide: { windup: number; warn: number; rise: number; hold: number; fall: number; levels: number[]; damage: number; tick: number };
   /** A whirlpool round its pool drags everyone in (`pull` m/s2 within `radius` m); close to the pool it churns you. */
   whirl: { windup: number; warn: number; live: number; pull: number; radius: number; churn: number; damage: number; tick: number };
+  /**
+   * It ducks its head and its tail rises out of its own pool behind it (`warn` s), then slams down:
+   * whoever is right there is thrown (`splash`), and a ring of water rolls out from its pool over the
+   * floor from `start` m (`speed` m/s, `height` m high: jump it).
+   */
+  tail: { windup: number; warn: number; splash: number; start: number; speed: number; width: number; height: number; damage: number; push: number };
+  /**
+   * It rears back and its throat sac swells, glowing (the whole `windup`), then sprays a jet of water
+   * from its mouth down onto its target, its head following the jet. Where the jet comes down splashes
+   * `radius` m round (hurting every `tick` s), anywhere from `near` m out (right at its pool's edge: not
+   * safe up close) to `reach` m (high ground too: not safe far off). It is marked where its target
+   * stood for `warn` s before it comes, then chases them over the ground at `chase` m/s for the `live`
+   * s it blasts: slower than anyone runs, at any distance (a turn rate would sweep faster the further
+   * out you are, too fast to outrun far off). Move when the mark appears and it never touches you. Put `crack` damage into
+   * the swelling sac first and the jet never comes: it chokes, and its head crashes to the floor for
+   * `stun` s (hit it there).
+   */
+  jet: { windup: number; warn: number; live: number; reach: number; near: number; chase: number; radius: number;
+    damage: number; tick: number; crack: number; stun: number };
+  /**
+   * It rears to its full height and crashes down: the water churns along all four walls for `warn` s, then
+   * a wall of water `height` m high (over the altars: no refuge) rolls in from the walls at `speed` m/s
+   * until it is `stop` m from the middle (a square, as the temple is; that line glows while it warns),
+   * hurting and throwing inward whoever it rolls over. Get inside the line: the edges are not safe.
+   */
+  breaker: { windup: number; warn: number; speed: number; stop: number; height: number; damage: number; push: number };
+  /**
+   * From a side pool, once the temple is flooded: it races half way round the temple through the flood to
+   * the pool opposite, along a ring marked for `warn` s (through every side pool), at `speed` m/s,
+   * running down whoever is on it (swim.ram). Get off the ring: inside it or out beyond it.
+   */
+  lap: { windup: number; speed: number; width: number };
 }
 
 export interface BossMoves extends Partial<FoundryMoves>, Partial<StormMoves>, Partial<CarillonMoves>, Partial<TideMoves> {}
@@ -177,8 +221,15 @@ export interface BossDef {
    * A swimmer (the TIDECALLER): it surfaces in one of `pools` (centre and half width), stays up for
    * `stay` seconds, dives, and is under for `under` seconds (unseen, unhittable) before it comes up in
    * another, bubbles marking where for `emerge` seconds first (whoever is in that pool then is thrown out).
+   * Its arena changes for good as it goes: from stage `glideFrom` the floor is flooded (`flood`: how
+   * deep, by stage, in m; only drawn, it hurts nobody) and it no longer hides between pools: it swims
+   * through the flood to the next one in plain sight, at `glide` m/s, hittable, and whoever is in its
+   * way is run down (`ram` damage, thrown). From stage `finale` it swims to the middle pool and stays
+   * there, and a whirlpool round it drags everyone in for good (`pull` m/s2 out to `whirl` m, the whole
+   * temple: no corner to sit out the end in; the whirl move's churn).
    */
-  swim?: { pools: { x: number; z: number; half: number }[]; stay: number; under: number; emerge: number; damage: number };
+  swim?: { pools: { x: number; z: number; half: number }[]; stay: number; under: number; emerge: number; damage: number;
+    flood: number[]; glideFrom: number; glide: number; ram: number; finale: number; pull: number; whirl: number };
   /** High ground (points on top of it) where a bot can wait out a rising tide. */
   refuges?: [number, number, number][];
   parts: BossPart[];
@@ -289,7 +340,7 @@ export const BOSSES: Record<BossId, BossDef> = {
   /**
    * THE CARILLON: a clockwork bell tower that walked, in the middle of a town square (CLOCKWORK SQUARE).
    *   TICK     - its clock hands sweep the square (jump the low one, crouch under the high one); cogs roll out
-   *   TOCK     - the bell tolls (stand in a quiet circle); a pendulum swings; the hub of its clock face opens
+   *   TOCK     - the bell strikes the hour (rings of sound to jump, or meet at their gap); a pendulum swings; the hub of its clock face opens
    *   MIDNIGHT - all of it, faster; its bell chamber opens and the bell itself can be hit
    */
   carillon: {
@@ -326,30 +377,37 @@ export const BOSSES: Record<BossId, BossDef> = {
     moves: {
       hands: { windup: 0.9, warn: 1.3, live: 8, inner: 3.9, outer: 21, hourOuter: 13, width: 1,
         low: { y0: 0, y1: 0.85, speed: 0.8 }, high: { y0: 1.2, y1: 2.1, speed: 0.8 }, damage: 25, faster: [1, 1.15, 1.35] },
-      toll: { windup: 1, warn: 2.4, circles: 2, more: 1, radius: 2.6, reach: 9, damage: 50, push: 6 },
+      toll: { windup: 1, warn: 1.2, strikes: [3, 3, 4], every: 1.1, speed: 8, width: 1.1, height: 0.5, opening: 0.9, damage: 20, push: 6 },
       pendulum: { windup: 0.8, warn: 1.3, live: 7, period: 2.6, swing: 18, length: 7, width: 1.6, damage: 40, push: 12 },
       cogs: { windup: 0.8, warn: 1.1, speed: 10, radius: 1.5, damage: 30, count: 3, more: 1 },
     },
   },
 
   /**
-   * TIDECALLER: a sea serpent in a flooded temple (SUNKEN ATRIUM). It surfaces in one of five pools,
-   * fights a while, dives, and comes up somewhere else.
-   *   LOW TIDE  - bites down a marked lane, spits water, geysers under your feet
-   *   HIGH TIDE - the tide floods the floor: up onto the terraces
-   *   MAELSTROM - a higher tide (up to the altars) and whirlpools; the lure on its brow can be hit
+   * TIDECALLER: a sea serpent in a flooded temple (SUNKEN ATRIUM). Everything it does, it does with its
+   * body: you see it coming. It changes the temple as it goes.
+   *   LOW TIDE  - it surfaces in one pool after another: bites down a marked lane, spits volleys along your
+   *               path, slams its tail down behind it (a ring of water to jump: out from the middle),
+   *               sprays a jet from its mouth (outrun it; shoot the throat sac swelling before it and it
+   *               chokes, head on the floor), and crashes down to send a breaker rolling in from the
+   *               walls (into the middle: the edges are never safe for long)
+   *   HIGH TIDE - the temple floods for good; it swims through the flood from pool to pool in plain sight,
+   *               running down whoever is in its way, and races half a lap round the temple along a
+   *               marked ring; the tide comes in (up onto the terraces)
+   *   MAELSTROM - it takes the middle pool and a whirlpool round it drags everyone in for good; a higher
+   *               tide (up to the altars); the lure on its brow can be hit
    */
   tidecaller: {
     id: 'tidecaller', name: 'TIDECALLER',
-    hp: 2900,
+    hp: 3400,
     stages: [0.66, 0.33],
     morph: 2.8, // a waterspout swallows it, then collapses round its new form
     stageNames: ['LOW TIDE', 'HIGH TIDE', 'MAELSTROM'],
     stageRate: [1, 1.15, 1.35],
     stageMoves: [
-      { bite: 3, spit: 2, geyser: 2 },
-      { bite: 2, spit: 2, geyser: 2, tide: 2 },
-      { bite: 2, geyser: 2, tide: 2, whirl: 2, spit: 1 },
+      { bite: 2, spit: 2, tail: 2, jet: 2, breaker: 2 },
+      { bite: 2, spit: 2, tail: 2, jet: 2, breaker: 2, lap: 2, tide: 1 },
+      { bite: 2, spit: 2, tail: 2, jet: 2, breaker: 2, tide: 1 },
     ],
     rest: 2.1,
     combo: [0.1, 0.3, 0.45],
@@ -360,6 +418,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     swim: {
       pools: [{ x: 0, z: 0, half: 3 }, { x: 0, z: -14, half: 2.5 }, { x: 0, z: 14, half: 2.5 }, { x: -14, z: 0, half: 2.5 }, { x: 14, z: 0, half: 2.5 }],
       stay: 7, under: 2.2, emerge: 1.3, damage: 30,
+      flood: [0, 0.3, 0.3], glideFrom: 1, glide: 6.5, ram: 25, finale: 2, pull: 3, whirl: 34,
     },
     // The corner terraces (1.6 m up) and the altars on them (3.2 m): see the SUNKEN ATRIUM in maps/bossArenas.ts.
     refuges: [[-19, 1.6, -14], [19, 1.6, -14], [-19, 1.6, 14], [19, 1.6, 14], [-19, 3.2, -19], [19, 3.2, -19], [-19, 3.2, 19], [19, 3.2, 19]],
@@ -370,13 +429,20 @@ export const BOSSES: Record<BossId, BossDef> = {
       { name: 'head', at: [0, 6.3, 3.9], size: [2.4, 1.9, 3.2], weak: 2, color: 0x2a7a74 },
       { name: 'jaw', at: [0, 5.3, 4.3], size: [1.9, 0.7, 2.6], color: 0x1a4c4a },
       { name: 'lure', at: [0, 7.9, 3.2], size: [0.8, 0.8, 0.8], weak: 2.5, color: 0x9affd8, glow: true, from: 2 },
+      // (its throat, swelling under the jaw while it winds up its jet: shoot it there)
+      { name: 'sac', at: [0, 4.3, 3.6], size: [1.5, 1.3, 1.3], weak: 3, color: 0xffd860, glow: true, during: ['jet'] },
     ],
     moves: {
-      bite: { windup: 1.1, reach: 15, width: 2.8, damage: 40, push: 11, recover: 1.7 },
-      spit: { windup: 0.7, flight: 1.1, radius: 2.4, damage: 26, count: 2, more: 1 },
+      // (its reach: from a side pool, into the corners, terraces and altars alike)
+      bite: { windup: 1.1, reach: 21, width: 2.8, damage: 40, push: 11, recover: 1.7 },
+      spit: { windup: 0.7, flight: 1.2, radius: 2, damage: 22, count: 1, more: 1, globs: 3, lead: 1.8 },
       geyser: { windup: 0.6, warn: 1, radius: 1.9, launch: 17, damage: 18, count: 4, more: 1 },
       tide: { windup: 1, warn: 2, rise: 1.6, hold: 4.5, fall: 2, levels: [0.9, 1.1, 2.3], damage: 9, tick: 0.5 },
       whirl: { windup: 0.9, warn: 1.2, live: 6, pull: 7, radius: 15, churn: 3.5, damage: 12, tick: 0.5 },
+      tail: { windup: 0.9, warn: 1.1, splash: 30, start: 3, speed: 8, width: 1.1, height: 0.5, damage: 22, push: 7 },
+      breaker: { windup: 1.2, warn: 1.6, speed: 7, stop: 9, height: 3.6, damage: 30, push: 9 },
+      lap: { windup: 1.4, speed: 11, width: 3 },
+      jet: { windup: 1.9, warn: 0.8, live: 3.2, reach: 30, near: 3, chase: 4.5, radius: 2.2, damage: 8, tick: 0.3, crack: 90, stun: 3.5 },
     },
   },
 };

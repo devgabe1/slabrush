@@ -5,7 +5,7 @@ import { Rng } from '../core/rng';
 import { v3, vadd, vcopy, vcross, vdot, vlen, vma, vnorm, vscale, vset, vsub, type Vec3 } from '../core/vec';
 import type { BotLevel } from '../config/bots';
 import { BOSS, REVIVE, type BossId } from '../config/boss';
-import { bossCentre, bossParts, bossShielded, bossShot, bossStage, bossWind, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
+import { bossCentre, bossParts, bossShielded, bossShot, bossStage, bossWind, choke, toBossFrame, bossStep, makeBoss, type Boss, type BossWorld } from './boss';
 import { botCanUse, botHurt, botThink, makeBrain } from './bot';
 import { navFor } from './nav';
 import { burning, playSolids, type BotKind, type MapDef } from './map';
@@ -1662,6 +1662,11 @@ export class GameSim {
     if (dmg <= 0) return;
     b.hp = Math.max(0, b.hp - dmg);
     this.events.push({ t: 'bosshit', attacker, damage: dmg, pos: vcopy(at), weak });
+    // Into the TIDECALLER's swelling throat sac: enough of that and its jet chokes in its throat.
+    if (b.attack === 'jet') {
+      const lo = toBossFrame(b, at), sac = bossParts(b).find((q) => q.name === 'sac');
+      if (sac && lo.x > sac.min.x - 0.5 && lo.x < sac.max.x + 0.5 && lo.y > sac.min.y - 0.5 && lo.y < sac.max.y + 0.5 && lo.z > sac.min.z - 0.5 && lo.z < sac.max.z + 0.5) choke(b, dmg, this);
+    }
     const stage = bossStage(b);
     if (stage > b.stage && b.hp > 0) {
       b.stage = stage;

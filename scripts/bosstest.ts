@@ -3,12 +3,13 @@
 // whole fight through a host and a client.
 import { BOSS, BOSSES, BOSS_END_DELAY, BOSS_IDS, BOSS_RETRY_DELAY, REVIVE, bossHp, bossRate, type BossId, type BossMove, type CarillonMoves, type FoundryMoves, type StormMoves, type TideMoves } from '../src/config/boss';
 import { DT, MATCH, PLAYER, RULES_BOSS } from '../src/config/game';
+import { MOVE } from '../src/config/movement';
 import { WEAPONS, type WeaponId } from '../src/config/weapons';
 import { Rng } from '../src/core/rng';
 import { v3, vcopy, vlen, vsub, type Vec3 } from '../src/core/vec';
 import { BOSS_ARENAS, arenaMapId, bossArena } from '../src/maps/bossArenas';
 import { HULL } from '../src/sim/pmove';
-import { bossBoxes, bossCentre, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
+import { bossBoxes, bossCentre, glideAt, fromBossFrame, inRingGap, ringOf, bossParts, bossShot, bossStage, handAngles, partAt, partShown, slabAt, squeezeRadius, windupOf } from '../src/sim/boss';
 import { GameSim } from '../src/sim/game';
 import { playSolids } from '../src/sim/map';
 import { BTN, emptyCmd, type InputCmd, type Player } from '../src/sim/types';
@@ -233,6 +234,22 @@ check('every weapon can hurt the boss', missed.length === 0, missed.length ? `no
   check('a flyer hit into a new stage mid-dive finishes the dive before it changes', b.attack === 'swoop' && b.morphDue === true, b.attack);
   for (let t = 0; t < 600 && b.attack !== 'morph'; t++) sim.step();
   check('...and then changes form', b.attack === 'morph');
+  // A swimmer on its way through the flood gets to its pool first: changing form half way, it would be left stranded between pools.
+  {
+    const sw = BOSSES.tidecaller.swim!;
+    const { sim, team } = fight(1, false, 5, 'tidecaller');
+    const b = sim.boss!, whole = () => { for (const p of team) { p.health = PLAYER.maxHealth; p.downT = 0; p.alive = true; } };
+    b.stage = 1; b.hp = Math.ceil(b.maxHp * BOSSES.tidecaller.stages[0]) - 1;
+    b.pool = 1; b.pos.x = sw.pools[1].x; b.pos.z = sw.pools[1].z; b.poolT = sw.stay;
+    for (let t = 0; t < 20; t++) { whole(); sim.step(); }
+    const gliding = b.attack === 'glide', to = b.glide?.to ?? -1;
+    (sim as unknown as Hurt).hurtBoss(b.hp - Math.floor(b.maxHp * BOSSES.tidecaller.stages[1]) + 1, -1, bossCentre(b));
+    sim.step();
+    check('a swimmer hit into a new stage mid-swim swims on before it changes', gliding && b.stage === 2 && b.attack === 'glide' && b.morphDue === true, b.attack);
+    for (let t = 0; t < 600 && (b.attack as string) !== 'morph'; t++) { whole(); sim.step(); }
+    const q = sw.pools[to];
+    check('...and then changes form, up in its pool', (b.attack as string) === 'morph' && !!q && b.pool === to && Math.hypot(b.pos.x - q.x, b.pos.z - q.z) < 0.1);
+  }
 }
 
 {
@@ -666,17 +683,34 @@ const hitsOn = (events: ReturnType<typeof evs>, p: Player) => events.filter((e) 
   check('CARILLON: past the end of the hour hand, only the minute hand sweeps', e.filter((x) => x.t === 'hit' && x.victim === far.id && x.pos.y > 1).length === 0 && hitsOn(e, far) >= 1);
 }
 {
-  // The toll: whoever stands in a quiet circle is spared; everyone else is hurt. More players, more circles.
+  // The bell strikes the hour: a ring of sound rolls out for each stroke, with a gap at its hour.
+  // On the floor it hits you; jump it, or stand in its gap, and it passes you by.
   const { sim, team } = fight(3, false, 4, 'carillon');
-  const [inside, outside] = team;
+  const [still, air, gap] = team;
   force(sim, 'toll');
   sim.step();
-  const circles = sim.boss!.hazards.filter((h) => h.kind === 'quiet');
-  check('CARILLON: quiet circles light up before the toll, more for more players', circles.length === cmv.toll.circles + cmv.toll.more * 1, `${circles.length} for 3`);
-  const q = circles[0];
-  const e = run(sim, team, cmv.toll.warn + 0.3, () => { hold(inside, q.x, q.z); hold(outside, -q.x, -q.z); });
-  check('CARILLON: in a quiet circle the toll spares you', hitsOn(e, inside) === 0);
-  check('CARILLON: anywhere else it hurts', hitsOn(e, outside) === 1 && e.some((x) => x.t === 'boss' && x.kind === 'toll'));
+  const rings = sim.boss!.hazards.filter((h) => h.kind === 'ring');
+  check('CARILLON: the bell strikes the hour, a ring of sound for each stroke', rings.length === cmv.toll.strikes[0], `${rings.length} rings`);
+  check('CARILLON: each ring leaves a gap at a different hour from the last',
+    rings.every((h, i) => h.axis !== undefined && (i === 0 || Math.abs(Math.sin((h.axis - rings[i - 1].axis!) / 2)) > 0.2)));
+  const R = 12, rg = ringOf('carillon');
+  const at = (a: number) => [R * Math.sin(a), R * Math.cos(a)] as const;
+  let away = 0;
+  for (let a = 0; a < Math.PI * 2; a += 0.05) {
+    const [x, z] = at(a);
+    if (rings.every((h) => !inRingGap(h, rg.opening + 0.3, x, z))) { away = a; break; }
+  }
+  const [sx, sz] = at(away), [ax, az] = at(away + 0.15), [gx, gz] = at(rings[0].axis!);
+  // Until the first ring is past them (the second is not out that far yet).
+  const e = run(sim, team, rings[0].warn + (R + 1 - rg.start) / rg.speed, () => {
+    hold(still, sx, sz); hold(air, ax, az, rg.height + 0.15); hold(gap, gx, gz);
+  });
+  check('CARILLON: on the floor, the ring of sound hits you', hitsOn(e, still) === 1, `${hitsOn(e, still)} hits`);
+  check('CARILLON: jump the ring and it passes under you', hitsOn(e, air) === 0);
+  check('CARILLON: stand in its gap and it passes you by', hitsOn(e, gap) === 0);
+  const rest = run(sim, team, 8);
+  check('CARILLON: the bell sounds once for each stroke', e.concat(rest).filter((x) => x.t === 'boss' && x.kind === 'toll').length === rings.length);
+  check('CARILLON: the rings are gone once they have crossed the square', !sim.boss!.hazards.some((h) => h.kind === 'ring'));
 }
 {
   // The pendulum sweeps its lane, and only its lane.
@@ -726,19 +760,21 @@ const hitsOn = (events: ReturnType<typeof evs>, p: Player) => events.filter((e) 
   check('CARILLON: its clock hands never cross', worst > Math.PI - 0.01, `closest ${worst.toFixed(2)} rad apart`);
 }
 {
-  // Fair: wherever everyone is when the toll comes (corners, behind the tower), a quiet circle lies within a short run of each.
-  let worstRun = 0;
+  // Fair: the bell asks nothing of where you stand (a jump clears every ring anywhere), it strikes more
+  // often later on, and its gaps are wide enough to stand in out on the square.
+  const counts = new Set<number>();
+  let narrowest = Infinity;
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-    const { sim, team } = fight(6, false, seed, 'carillon');
-    const places = [[-20, -20], [20, 20], [-20, 20], [20, -20], [0, 18], [0, -18]];
-    team.forEach((p, i) => { p.pos = v3(places[i][0], 0.02, places[i][1]); });
+    const { sim } = fight(2, false, seed, 'carillon');
+    toStage(sim, 2);
     force(sim, 'toll');
     sim.step();
-    const circles = sim.boss!.hazards.filter((h) => h.kind === 'quiet');
-    for (const p of team) worstRun = Math.max(worstRun, Math.min(...circles.map((q) => Math.hypot(q.x - p.pos.x, q.z - p.pos.z) - q.size)));
+    counts.add(sim.boss!.hazards.filter((h) => h.kind === 'ring').length);
+    narrowest = Math.min(narrowest, 8 * ringOf('carillon').opening);
   }
-  // (running at 8 m/s, with the warning less a moment to notice it)
-  check('CARILLON: a quiet circle is always within reach before the bell', worstRun < 8 * (cmv.toll.warn - 0.8), `the longest run ${worstRun.toFixed(1)} m`);
+  check('CARILLON: at MIDNIGHT the bell strikes more often', counts.size === 1 && counts.has(cmv.toll.strikes[2]) && cmv.toll.strikes[2] > cmv.toll.strikes[0]);
+  check('CARILLON: a ring is low enough to jump', ringOf('carillon').height < 0.7);
+  check('CARILLON: its gap is wide enough to stand in, 8 m out', narrowest >= 3, `${narrowest.toFixed(1)} m`);
 }
 {
   // It stands on its plinth, not in it: nothing of it below the plinth's top (it turns on a round turntable there).
@@ -831,6 +867,285 @@ const tmv = BOSSES.tidecaller.moves as TideMoves, swm = BOSSES.tidecaller.swim!;
   force(s2, 'whirl');
   run(s2, [q], tmv.whirl.warn + 0.2, () => { q.pos.x = 8; q.pos.z = 3; });
   check('TIDECALLER: a whirlpool drags you towards its pool', q.wind.x < 0 && q.wind.z < 0);
+}
+{
+  // Its tail: it ducks its head and its own tail rises out of its pool behind it, then slams down;
+  // a ring of water rolls out from its pool (jump it).
+  const { sim, team } = fight(3, false, 4, 'tidecaller');
+  const [behind, still, air] = team;
+  const b = sim.boss!;
+  b.poolT = -99; // (it stays put meanwhile)
+  force(sim, 'tail');
+  sim.step();
+  const tail = b.hazards.find((h) => h.kind === 'tail'), back = fromBossFrame(b, 0, 0, -2.2);
+  check('TIDECALLER: its tail rises right behind it, in its own pool', !!tail && Math.hypot(tail.x - back.x, tail.z - back.z) < 0.3);
+  if (tail) {
+    const e = run(sim, team, tmv.tail.warn + (10 - tmv.tail.start) / tmv.tail.speed, () => {
+      hold(behind, tail.x + 0.4, tail.z); hold(still, b.pos.x + 9, b.pos.z + 0.5); hold(air, b.pos.x - 9, b.pos.z + 0.5, tmv.tail.height + 0.15);
+    });
+    check('TIDECALLER: the tail slams down on whoever is under it', hitsOn(e, behind) >= 1);
+    check('TIDECALLER: its ring of water hits whoever stands on the floor', hitsOn(e, still) === 1);
+    check('TIDECALLER: ...and passes under whoever jumps it', hitsOn(e, air) === 0);
+  }
+}
+{
+  // Its jet: from its mouth, its head following the jet, which follows its target. Stand in it and it
+  // keeps hurting; run across it and it cannot keep up.
+  const jetRun = (running: boolean) => {
+    const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+    const b = sim.boss!;
+    b.poolT = -99;
+    p.pos = v3(0, 0.02, 10);
+    b.target = p.id;
+    force(sim, 'jet');
+    let a = Math.PI / 2, faced = true; // (round the middle pool, 10 m out)
+    const e = run(sim, [p], tmv.jet.warn + tmv.jet.live, () => {
+      const j = sim.boss!.hazards.find((h) => h.kind === 'jet');
+      if (j && j.t >= j.warn - 0.3 && running) a += (8 / 10) * DT;
+      if (j && Math.abs(Math.atan2(Math.sin(b.yaw - j.axis! - Math.PI), Math.cos(b.yaw - j.axis! - Math.PI))) > 0.01) faced = false;
+      hold(p, Math.cos(a) * 10 * (running ? 1 : 0), Math.sin(a) * 10);
+    });
+    return { hits: hitsOn(e, p), faced };
+  };
+  const still = jetRun(false), moving = jetRun(true);
+  check('TIDECALLER: its jet keeps hurting whoever stands in it', still.hits >= 5, `${still.hits} hits`);
+  check('TIDECALLER: its head follows its jet', still.faced && moving.faced);
+}
+{
+  // No corner to sit the fight out in: up on a terrace or an altar, its jet comes down on you, its bite
+  // reaches you from a side pool, and in MAELSTROM its whirlpool drags at you. (High ground is still the
+  // way out of the tide.) It never wastes a bite on someone out of reach.
+  const sw = BOSSES.tidecaller.swim!;
+  const place = (sim: GameSim, pool: number) => { const b = sim.boss!; b.pool = pool; b.pos.x = sw.pools[pool].x; b.pos.z = sw.pools[pool].z; b.poolT = -99; return b; };
+  const corners: [string, number, number, number][] = [['terrace', 15, 1.62, 15], ['altar', 19, 3.22, 19]];
+  for (const [name, x, y, z] of corners) {
+    const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+    const b = place(sim, 4); // (the east pool, the nearest to that corner)
+    b.target = p.id;
+    hold(p, x, z, y);
+    force(sim, 'jet');
+    const jetHits = hitsOn(run(sim, [p], tmv.jet.warn + 1.5, () => hold(p, x, z, y)), p);
+    check(`TIDECALLER: on ${name === 'altar' ? 'an altar' : 'a corner terrace'} its jet still comes down on you`, jetHits >= 2, `${jetHits} hits`);
+    // Its bite, made the way it makes one (only bites to pick from), at someone up there.
+    const { sim: s2, team: [q] } = fight(1, false, 9, 'tidecaller');
+    const b2 = place(s2, 4);
+    const moves = BOSSES.tidecaller.stageMoves[0], saved = { ...moves };
+    for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+    moves.bite = 1;
+    b2.cooldown = 0;
+    const be = run(s2, [q], tmv.bite.windup + 0.5, () => { hold(q, x, z, y); s2.boss!.poolT = -99; }, true);
+    for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+    Object.assign(moves, saved);
+    check(`TIDECALLER: its bite reaches ${name === 'altar' ? 'an altar' : 'a corner terrace'} from the nearest pool`, hitsOn(be, q) >= 1);
+  }
+  {
+    // Under the falling stream, between its pool and where the jet comes down, you are not hit.
+    const { sim, team: [target, under] } = fight(2, true, 9, 'tidecaller');
+    const b = place(sim, 0);
+    b.target = target.id;
+    hold(target, 0, 19.5); hold(under, 0, 5); // (past the south pool, on the floor)
+    force(sim, 'jet');
+    sim.step();
+    // (It aims at the nearest: here, at whoever stands further out.)
+    const jet = b.hazards.find((h) => h.kind === 'jet')!;
+    jet.target = target.id; jet.fx = 0; jet.fz = 19.5;
+    const e = run(sim, [target, under], tmv.jet.warn + 1.5, () => { hold(target, 0, 19.5); hold(under, 0, 5); });
+    check('TIDECALLER: the jet comes down where its target is, not on whoever stands under it', hitsOn(e, target) >= 2 && hitsOn(e, under) === 0, `${hitsOn(e, target)} / ${hitsOn(e, under)}`);
+  }
+  {
+    // MAELSTROM: its whirlpool reaches the altars.
+    const { sim, team: [p] } = fight(1, true, 7, 'tidecaller');
+    place(sim, 0);
+    toStage(sim, 2);
+    run(sim, [p], 3, () => hold(p, 19, 19, 3.22));
+    check('TIDECALLER: in MAELSTROM its whirlpool drags at you even on an altar', p.wind.x < 0 && p.wind.z < 0);
+  }
+  {
+    // Out of its neck's reach, it does something else.
+    const { sim, team: [p] } = fight(1, false, 3, 'tidecaller');
+    place(sim, 0);
+    const e = run(sim, [p], 60, () => { hold(p, 19, 19, 3.22); sim.boss!.poolT = -99; }, true);
+    const ups = e.filter((x) => x.t === 'boss' && x.kind === 'windup'), moves = ups.length, bites = ups.filter((x) => (x as { move?: string }).move === 'bite').length;
+    check('TIDECALLER: it never bites at someone out of its reach', moves >= 5 && bites === 0, `${bites} bites in ${moves} moves`);
+  }
+}
+{
+  // Its jet can be outrun anywhere: where it comes down chases you slower than you run, as slowly far off
+  // as close up. And close up is no hiding place: right by its pool, stand still and it comes down on you.
+  /** A player at (x, z) facing its jet, then running straight along +x at `speed` once the jet comes (0: standing still). */
+  const chase = (x: number, z: number, speed: number) => {
+    const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+    const b = sim.boss!;
+    b.poolT = -99;
+    hold(p, x, z);
+    b.target = p.id;
+    force(sim, 'jet');
+    let t = 0;
+    return hitsOn(run(sim, [p], tmv.jet.warn + tmv.jet.live, () => {
+      const j = sim.boss!.hazards.find((h) => h.kind === 'jet');
+      if (j) t += DT; // (off as soon as its mark appears)
+      hold(p, x + speed * Math.min(t, 2.5), z);
+    }), p);
+  };
+  const run90 = MOVE.runSpeed * 0.9;
+  check('TIDECALLER: right by its pool, standing still, its jet comes down on you', chase(0, 4, 0) >= 5);
+  check('TIDECALLER: right by its pool, run and it cannot catch you', chase(0, 4, run90) <= 2);
+  check('TIDECALLER: far off, run and it cannot catch you either', chase(0, 20, run90) <= 2);
+}
+{
+  // While it holds the tide in, it makes no other move: the high ground (an altar, in MAELSTROM) has no
+  // room to dodge a jet or spit, so the tide is all there is to get away from.
+  const { sim, team: [p] } = fight(1, false, 5, 'tidecaller');
+  const b = sim.boss!;
+  toStage(sim, 2);
+  b.poolT = -99;
+  force(sim, 'tide');
+  sim.step();
+  b.cooldown = 0;
+  const e = run(sim, [p], tmv.tide.warn + tmv.tide.rise + tmv.tide.hold - 0.2, () => { hold(p, 19, 19, 3.22); b.poolT = -99; }, true);
+  const ups = e.filter((x) => x.t === 'boss' && x.kind === 'windup');
+  check('TIDECALLER: while it holds the tide in, it makes no other move', ups.length === 0 && hitsOn(e, p) === 0, `${ups.length} moves, ${hitsOn(e, p)} hits`);
+}
+{
+  // The breaker: water churns along the walls, then a wall of water rolls in from them to its line round the
+  // inner court. Outside the line nowhere is safe (not even an altar); inside it, nothing reaches you.
+  const bk = tmv.breaker;
+  const { sim, team: [edge, altar, inside] } = fight(3, false, 6, 'tidecaller');
+  const b = sim.boss!;
+  b.poolT = -99;
+  force(sim, 'breaker');
+  const e = run(sim, [edge, altar, inside], bk.warn + (22 - bk.stop) / bk.speed + 1, () => {
+    hold(edge, 20, -3); hold(altar, 19, 19, 3.22); hold(inside, -5, 6); sim.boss!.poolT = -99;
+  });
+  check('TIDECALLER: the breaker rolls over whoever stays by the walls', hitsOn(e, edge) === 1);
+  check('TIDECALLER: ...and over the altars too', hitsOn(e, altar) === 1);
+  check('TIDECALLER: inside its line it does not reach you', hitsOn(e, inside) === 0);
+  check('TIDECALLER: there is time to get inside its line from the walls', bk.warn + (22 - bk.stop - 1) / bk.speed > (22 - bk.stop + 1) / MOVE.runSpeed + 0.5);
+}
+{
+  // The spit volley: globs in a line along your path. Walk steadily on and you walk into them; turn when
+  // it is thrown and they come down where you would have been.
+  const volley = (turn: boolean) => {
+    const { sim, team: [p] } = fight(1, true, 4, 'tidecaller');
+    const b = sim.boss!;
+    b.poolT = -99;
+    let x = -15, dir = 1;
+    hold(p, x, -19);
+    p.vel = v3(MOVE.runSpeed, 0, 0);
+    force(sim, 'spit');
+    return hitsOn(run(sim, [p], tmv.spit.flight + 1, () => {
+      if (turn && sim.boss!.hazards.some((h) => h.kind === 'slab')) dir = -1;
+      x += dir * MOVE.runSpeed * DT;
+      hold(p, x, -19);
+      p.vel = v3(dir * MOVE.runSpeed, 0, 0);
+    }), p);
+  };
+  check('TIDECALLER: walk steadily along a wall and its volley comes down on you', volley(false) >= 1);
+  check('TIDECALLER: turn back as it spits and the volley falls where you would have been', volley(true) === 0);
+}
+{
+  // The lap: from a side pool in HIGH TIDE it races half way round the temple to the pool opposite, along a
+  // ring marked first, running down whoever is on it; off the ring (inside it or out by the walls), it misses you.
+  const sw = BOSSES.tidecaller.swim!;
+  const { sim, team: [onRing, inner, outer] } = fight(3, false, 7, 'tidecaller');
+  const b = sim.boss!;
+  toStage(sim, 1);
+  b.pool = 4; b.pos.x = sw.pools[4].x; b.pos.z = sw.pools[4].z; b.poolT = -99; // (the east pool)
+  hold(onRing, 0, 14.2); hold(inner, 0, 8); hold(outer, 0, 20); // (on the south side: one way round passes them)
+  b.attack = 'idle'; b.cooldown = 0;
+  const moves = BOSSES.tidecaller.stageMoves[1], saved = { ...moves };
+  for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+  moves.lap = 1;
+  const e = run(sim, [onRing, inner, outer], tmv.lap.windup + (Math.PI * 14) / tmv.lap.speed + 0.5, () => {
+    hold(onRing, 0, 14.2); hold(inner, 0, 8); hold(outer, 0, 20); sim.boss!.poolT = -99;
+  }, true);
+  for (const k of Object.keys(moves)) delete (moves as Record<string, number>)[k];
+  Object.assign(moves, saved);
+  const marked = e.some((x) => x.t === 'boss' && x.kind === 'windup' && (x as { move?: string }).move === 'lap');
+  check('TIDECALLER: in HIGH TIDE it races half a lap round the temple, to the pool opposite', marked && b.pool === 3);
+  check('TIDECALLER: whoever is on its ring is run down', hitsOn(e, onRing) === 1);
+  check('TIDECALLER: off the ring, inside it or out by the walls, it misses you', hitsOn(e, inner) === 0 && hitsOn(e, outer) === 0);
+}
+{
+  // Walking round by the walls is no way through it: in a minute of LOW TIDE, someone who never stops
+  // circling the temple's edge is still caught (the breaker, the volleys along their path).
+  const { sim, team: [p] } = fight(1, false, 12, 'tidecaller');
+  let a = 0;
+  const e = run(sim, [p], 60, () => {
+    a += (MOVE.runSpeed / 19) * DT;
+    // (round the square's edge, 19 m out: on the terraces at the corners)
+    const x = Math.max(-19, Math.min(19, Math.cos(a) * 27)), z = Math.max(-19, Math.min(19, Math.sin(a) * 27));
+    const corner = Math.abs(x) > 12 && Math.abs(z) > 12;
+    hold(p, x, z, corner ? 1.62 : 0.02);
+    p.vel = v3(-Math.sin(a) * MOVE.runSpeed, 0, Math.cos(a) * MOVE.runSpeed);
+    p.health = 100;
+  }, true);
+  check('TIDECALLER: circling the edges, it still catches you', hitsOn(e, p) >= 4, `${hitsOn(e, p)} hits in a minute`);
+}
+{
+  // Counterplay: its throat sac swells only while it winds up the jet. Shoot enough into it and the jet
+  // never comes: it chokes, its head crashing to the floor in front of it for a while (hit it there).
+  const { sim, team: [p] } = fight(1, true, 9, 'tidecaller');
+  const b = sim.boss!;
+  b.poolT = -99;
+  check('TIDECALLER: no throat sac to shoot while it is not winding up a jet', !bossParts(b).some((q) => q.name === 'sac'));
+  b.attack = 'jet'; b.attackT = 0; b.crack = 0; b.cooldown = 1e9;
+  run(sim, [p], tmv.jet.windup * 0.5);
+  const sac = bossBoxes(b).find((q) => q.name === 'sac');
+  check('TIDECALLER: winding up its jet, its throat sac swells (a weak spot)', !!sac && sac.weak > 2);
+  const hurt = (dmg: number) => (sim as unknown as { hurtBoss(d: number, by: number, at: Vec3, mult?: number): void })
+    .hurtBoss(dmg, p.id, v3((sac!.min.x + sac!.max.x) / 2, (sac!.min.y + sac!.max.y) / 2, (sac!.min.z + sac!.max.z) / 2));
+  hurt(tmv.jet.crack / 3);
+  check('TIDECALLER: a scratch on the sac is not enough', b.attack === 'jet');
+  const e = run(sim, [p], 0, () => {});
+  hurt(tmv.jet.crack);
+  const choked = sim.events.some((x) => x.t === 'boss' && x.kind === 'stun');
+  check('TIDECALLER: enough into the sac and it chokes on its jet', (b.attack as string) === 'recover' && choked);
+  void e;
+  const head = () => bossBoxes(b).find((q) => q.name === 'head')!;
+  check('TIDECALLER: choked, its head lies on the floor in front of it', head().min.y < 1.5);
+  run(sim, [p], tmv.jet.stun - 0.3);
+  check('TIDECALLER: ...for a while', (b.attack as string) === 'recover' && head().min.y < 1.5);
+  run(sim, [p], 1);
+  check('TIDECALLER: and the jet never came', !b.hazards.some((h) => h.kind === 'jet') && (b.attack as string) !== 'recover');
+}
+{
+  // HIGH TIDE: the temple floods for good, and it no longer hides between pools: it swims through
+  // the flood in plain sight (it can be hit all the way), running down whoever is in its way.
+  const sw = BOSSES.tidecaller.swim!;
+  check('TIDECALLER: the temple floods for good from HIGH TIDE on (and not before)', sw.flood[0] === 0 && sw.flood[1] > 0 && sw.flood[2] > 0 && sw.glideFrom === 1);
+  const { sim, team } = fight(2, true, 7, 'tidecaller');
+  const b = sim.boss!;
+  toStage(sim, 1);
+  b.pool = 1; b.pos.x = sw.pools[1].x; b.pos.z = sw.pools[1].z; b.poolT = sw.stay; // (in a side pool, about to move)
+  let hidden = false, glided = false, path: { fx: number; fz: number; tx: number; tz: number; arc: boolean; dur: number; to: number; hit: number[] } | undefined;
+  const [inWay] = team;
+  run(sim, team, 0.1);
+  path = b.glide;
+  const halfway = path ? glideAt(path, 0.5) : { x: 0, z: 0 };
+  const e = run(sim, team, 6, () => {
+    if (b.hidden) hidden = true;
+    if (b.attack === 'glide') glided = true;
+    hold(inWay, halfway.x, halfway.z);
+  });
+  check('TIDECALLER: in HIGH TIDE it swims to the next pool in plain sight', glided && !hidden && !!path);
+  check('TIDECALLER: ...round the temple, to a side pool next to the one it left', !!path && path.arc && path.to !== 0 && path.to !== 1 && b.pool === path.to);
+  check('TIDECALLER: whoever is in its way is run down', hitsOn(e, inWay) === 1);
+}
+{
+  // MAELSTROM: it takes the middle pool and stays there, and a whirlpool round it drags everyone in
+  // for good (more gently than the whirl move did).
+  const sw = BOSSES.tidecaller.swim!;
+  const { sim, team: [p] } = fight(1, true, 7, 'tidecaller');
+  const b = sim.boss!;
+  b.pool = 3; b.pos.x = sw.pools[3].x; b.pos.z = sw.pools[3].z;
+  toStage(sim, 2);
+  p.pos = v3(8, 0.02, 8);
+  run(sim, [p], 20, () => { p.pos.x = 8; p.pos.z = 8; });
+  const whirl = b.hazards.find((h) => h.kind === 'whirl');
+  check('TIDECALLER: in MAELSTROM it swims to the middle pool and stays there', b.pool === 0 && b.attack !== 'glide' && Math.hypot(b.pos.x, b.pos.z) < 0.1);
+  check('TIDECALLER: a whirlpool round it for good, pulling you in', !!whirl && whirl.life > 1e5 && p.wind.x < 0 && p.wind.z < 0);
+  check('TIDECALLER: ...more gently than its whirl move', sw.pull < tmv.whirl.pull && Math.abs(Math.hypot(p.wind.x, p.wind.z) - sw.pull) < 0.01);
 }
 
 // ------------------------------------------------- the REARVIEW vs bosses

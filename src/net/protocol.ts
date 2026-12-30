@@ -91,6 +91,7 @@ export interface SnapBoss {
   s: number; // stage (0..2)
   t: BossAttack;
   u: number; // seconds into that attack
+  r?: number; // the TIDECALLER: how far in front its head lies on the floor after a bite or a choke, m (absent: no reach)
   hz?: SnapHazard[]; // what it has set loose (absent = nothing)
 }
 
