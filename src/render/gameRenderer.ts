@@ -14,6 +14,9 @@ import { MapExtras } from './mapExtras';
 import { buildMapMesh, buildSolidMesh } from './mapMesh';
 import { animateCharacter, animateJetHammer, animateKiOrb, animateKiPickup, animateBike, animateSixSeven, buildAura, buildCharacter, buildProjectileModel, buildTank, buildWeaponModel, flatMat, setLabel, type CharacterView } from './models';
 import { RetroPass, type RetroMode } from './retroPass';
+import { gradeFor } from './grade';
+import { SunShadow, castShadows } from './shadows';
+import type { ShadowMode } from '../config/graphics';
 import { makeMaterials, setAnisotropy } from './textures';
 import { ViewModel } from './viewmodel';
 
@@ -118,6 +121,7 @@ export class GameRenderer {
   private markers = new THREE.Group(); // map lab: spawn point markers
   private trailT = 0;
   private retro: RetroPass;
+  private shadows = new SunShadow(this.sun, SUN_DIR);
   /** Sky: a gradient dome and a sun disc that follow the camera. */
   private sky = new THREE.Group();
   private dome: THREE.Mesh;
@@ -138,6 +142,9 @@ export class GameRenderer {
     this.renderer.autoClear = false;
     this.retro = new RetroPass(this.renderer);
     this.sun.position.copy(SUN_DIR);
+    // Always on; whether there are any shadows is up to the sun (setShadows), so switching needs no reload.
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const domeGeo = new THREE.SphereGeometry(600, 20, 12);
     domeGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(domeGeo.attributes.position.count * 3), 3));
@@ -152,7 +159,7 @@ export class GameRenderer {
     this.sunDisc.renderOrder = -1;
     this.sky.add(this.dome, this.sunDisc);
 
-    this.scene.add(this.hemi, this.sun, this.zoneMesh, this.sky);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.zoneMesh, this.sky);
     this.zoneMesh.visible = false;
     this.fx = new Effects(this.scene);
     this.beams = new Beams(this.scene);
@@ -174,6 +181,10 @@ export class GameRenderer {
     this.retro.mode = mode;
   }
 
+  setShadows(mode: ShadowMode): void {
+    this.shadows.setMode(mode);
+  }
+
   resize(): void {
     const w = window.innerWidth, h = window.innerHeight;
     const rw = Math.max(160, Math.round(w * this.scale)), rh = Math.max(90, Math.round(h * this.scale));
@@ -184,7 +195,8 @@ export class GameRenderer {
     this.vm.camera.updateProjectionMatrix();
   }
 
-  setMap(map: MapDef, conceal = false): void {
+  /** `occlude`: bake ambient occlusion. The map editor goes without: it rebuilds the map at every block placed. */
+  setMap(map: MapDef, conceal = false, occlude = true): void {
     if (this.mapGroup) {
       this.scene.remove(this.mapGroup);
       this.mapGroup.traverse((o) => {
@@ -192,6 +204,7 @@ export class GameRenderer {
           o.geometry.dispose();
           const m = o.material as THREE.MeshLambertMaterial;
           m.map?.dispose();
+          m.aoMap?.dispose();
           m.dispose();
         }
       });
@@ -206,9 +219,13 @@ export class GameRenderer {
     const mats = makeMaterials(pal, map.seed);
     this.mats = mats;
     this.setPreviewSolid(null);
-    this.mapGroup = buildMapMesh(map, mats);
+    this.mapGroup = buildMapMesh(map, mats, occlude);
     this.extras = new MapExtras(map, mats, conceal);
     this.extras.update(0, 0);
+    castShadows(this.mapGroup, true);
+    castShadows(this.extras.group, true);
+    this.shadows.setMap(map);
+    this.retro.setGrade(gradeFor(pal));
     this.scene.add(this.mapGroup, this.extras.group);
     this.skyColor.setHex(pal.sky);
     this.sunColor.setHex(pal.sun);
@@ -382,6 +399,7 @@ export class GameRenderer {
     if (!b) return;
     if (!this.bossView) {
       this.bossView = new BossView(b.kind);
+      castShadows(this.bossView.group);
       this.scene.add(this.bossView.group, this.bossView.world);
     }
     // (the nearest player on their feet: who its eyes follow)
@@ -636,6 +654,7 @@ export class GameRenderer {
 
   /** Draw the frame, through the retro filter if it is on. */
   private present(drawVm: boolean): void {
+    this.shadows.update(this.camera);
     this.retro.begin();
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
@@ -708,6 +727,7 @@ export class GameRenderer {
       if (c && c.look !== p.look.join()) { this.scene.remove(c.root); c = undefined; } // changed outfit: rebuild
       if (!c) {
         c = buildCharacter(p.color, p.look);
+        castShadows(c.root);
         this.chars.set(p.id, c);
         this.scene.add(c.root);
       }
@@ -757,6 +777,7 @@ export class GameRenderer {
         const model = buildWeaponModel('slabrider');
         model.position.z = -0.66;
         pivot.add(model);
+        castShadows(pivot);
         c.root.add(pivot);
         this.bikeViews.set(p.id, (bv = { pivot, model, lift: 0, roll: 0 }));
       }
@@ -780,6 +801,7 @@ export class GameRenderer {
       if (p.broomT > 0 && !broom) {
         broom = buildWeaponModel('skysweeper');
         broom.position.set(0, 0.8, 0.05);
+        castShadows(broom);
         c.root.add(broom);
         this.broomViews.set(p.id, broom);
       }
@@ -794,12 +816,14 @@ export class GameRenderer {
       if (off !== c.weapon2) {
         c.hand2.clear();
         if (off) c.hand2.add(buildWeaponModel(off));
+        castShadows(c.hand2);
         c.weapon2 = off;
       }
       const held: WeaponId | null = (dual ? p.weapons[1] : p.weapons[p.active])?.type ?? null;
       if (held !== c.weapon) {
         c.hand.clear();
         if (held) c.hand.add(buildWeaponModel(held));
+        castShadows(c.hand);
         c.weapon = held;
       }
       // AFTERBURN: its tank rides on the back of whoever has it in their hands. Shoot it.
@@ -807,6 +831,7 @@ export class GameRenderer {
       const wantTank = !!held && !!WEAPONS[held].torch;
       if (wantTank && !tank) {
         tank = buildTank();
+        castShadows(tank);
         tank.position.set(0, 1.18, 0.3); // behind the shoulders (front is -Z)
         c.body.add(tank);
       }
@@ -850,6 +875,7 @@ export class GameRenderer {
           ? new THREE.MeshBasicMaterial({ color: 0xc88aff }) : flatMat(0xe8c63a));
         base.position.y = 0.03;
         group.add(model, base);
+        castShadows(model);
         let pillar: THREE.Mesh | null = null;
         if (legendary) {
           pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 9, 10, 1, true), new THREE.MeshBasicMaterial({
@@ -916,6 +942,7 @@ export class GameRenderer {
       let m = this.projViews.get(pr.id);
       if (!m) {
         m = buildProjectileModel(pr.kind);
+        castShadows(m);
         this.scene.add(m);
         this.projViews.set(pr.id, m);
       }

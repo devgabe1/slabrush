@@ -305,6 +305,7 @@ export class App {
   private applySettings(): void {
     setDirectoryIce(iceServers(this.settings.turn)); // the online room list connects like rooms do
     this.renderer.setRetro(this.settings.retro);
+    this.renderer.setShadows(this.settings.shadows);
     this.renderer.shakeScale = this.settings.shake;
     this.hud.setCrosshair(this.settings.crosshair);
     this.renderer.setRenderScale(this.settings.renderScale);
@@ -903,7 +904,7 @@ export class App {
 
     if (s.mapVersion !== this.mapVersion) {
       this.mapVersion = s.mapVersion;
-      if (this.state === 'game' || s.kind === 'offline') this.renderer.setMap(s.map, concealsZones(s));
+      if (this.state === 'game' || s.kind === 'offline') this.renderer.setMap(s.map, concealsZones(s), !(s instanceof LabSession && s.editor));
       if (s instanceof LabSession) this.renderer.setMarkers(s.map.spawns.map((sp) => sp.pos));
       this.renderer.setZoneOutlines(s instanceof LabSession && s.editor ? s.map.triggers.filter((t) => t.type === 'dark') : []);
     }
