@@ -3,6 +3,7 @@ import type { VoiceMode } from '../audio/voice';
 import { cleanLook, randomLook, type Look } from '../config/looks';
 import { keyboardLockSupported } from './fullscreen';
 import { DEFAULT_LANG, LANGS, t, type Lang } from '../core/i18n';
+import { SHADOW_MODES, type ShadowMode } from '../config/graphics';
 import { MUSIC } from '../config/music';
 import { cleanSongIds } from '../audio/composer';
 
@@ -45,6 +46,7 @@ export interface Settings {
   blockedSongs: string[];
   favouritesOnly: boolean;
   retro: 'off' | 'dither' | 'crt'; // final-pass filter
+  shadows: ShadowMode; // shadows cast by the sun
   shake: number; // screen shake multiplier, 0 = none
   crosshair: 'cross' | 'dot' | 'circle';
   /** Proximity voice chat: off, push-to-talk, or always-open microphone. */
@@ -80,6 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   blockedSongs: [],
   favouritesOnly: false,
   retro: 'dither',
+  shadows: 'low',
   shake: 1,
   crosshair: 'cross',
   voice: 'open',
@@ -116,6 +119,7 @@ export function loadSettings(): Settings {
     if ((raw.voiceRev ?? 0) < 2) { raw.voice = 'open'; raw.voiceRev = 2; }
     // A language the game does not know (or none saved yet) falls back to the default.
     if (!LANGS.includes(raw.lang)) raw.lang = DEFAULT_LANG;
+    if (!SHADOW_MODES.includes(raw.shadows)) raw.shadows = DEFAULT_SETTINGS.shadows;
     // Crouch / slide briefly moved to Ctrl (keysRev 2). It belongs on Shift,
     // with Ctrl as its own crouch-only key: move it back once.
     if ((raw.keysRev ?? 0) < 3) {

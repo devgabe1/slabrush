@@ -7,8 +7,8 @@ full game description; this file is for working on the code.
 ## Commands
 
 - `npm run dev` — dev server on port 5173 (`dev:lan` for other devices on the network).
-- `npm test` — all suites: `simtest`, `nettest`, `gentest`, `weapontest`, `parkourtest`, `maptest`, `propstest`, `bottest`, `bosstest`, `i18ntest`, `musictest`.
-  Each is also runnable alone: `npm run test:sim`, `test:net`, `test:gen`, `test:weapons`, `test:parkour`, `test:maps`, `test:props`, `test:bots`, `test:boss`, `test:i18n`, `test:music`.
+- `npm test` — all suites: `simtest`, `nettest`, `gentest`, `weapontest`, `parkourtest`, `maptest`, `propstest`, `bottest`, `bosstest`, `i18ntest`, `musictest`, `graphicstest`.
+  Each is also runnable alone: `npm run test:sim`, `test:net`, `test:gen`, `test:weapons`, `test:parkour`, `test:maps`, `test:props`, `test:bots`, `test:boss`, `test:i18n`, `test:music`, `test:graphics`.
 - `npm run test:bots` — the battle bot suite (`scripts/bottest.ts`). It is part of `npm test`, so it runs there too.
 - `npm run build` — type check (`tsc --noEmit`) then Vite build.
 - `npm run deploy` — tests, build, push `dist/` to the `gh-pages` branch (`--no-test` skips the tests).
@@ -77,7 +77,8 @@ such as images and audio.
 - **Map generation:** `src/maps/generator.ts` (`generateMap`, `pickMapSize`, `MAP_SIZES`); `src/maps/themes.ts` (`THEMES`); `src/maps/testMap.ts` (`buildTestMap`); `src/maps/custom/index.ts` (`CUSTOM_MAPS`, the rotation maps).
 - **Map editor:** `src/maps/editor.ts` (`MapEditor`, `Tool`, `Item`, `Aim`); `src/maps/mapFile.ts` (`MapFile`, `cleanMapFile`, `LIMITS`, `finishMap`); `src/client/myMaps.ts` (`loadMaps`, `saveMap`, `downloadMap`); `src/sim/map.ts` (`MapDef`).
 - **Decorations:** `src/maps/props.ts` (`PROPS`, `PropKind`, `PROP_KINDS`, `variantFor`); `src/render/props.ts` (`buildProps`); `src/render/mapExtras.ts` (adds them to the map's group); `src/maps/editor.ts` (the `prop` tool).
-- **Rendering:** `src/render/gameRenderer.ts` (`GameRenderer`); `src/render/mapMesh.ts` (`buildMapMesh`, `buildSolidMesh`); `src/render/models.ts` (`buildCharacter`, `buildWeaponModel`, `buildViewArm`); `src/render/viewmodel.ts` (`ViewModel`, the first-person hands and arms); `src/render/textures.ts` (`makeTexture`, `makeMaterials`, `setAnisotropy`); `src/render/life.ts` (`Life`); `src/render/beams.ts` (`Beams`); `src/render/billboards.ts` (`billboardTexture`, `FRAMES`); `src/render/effects.ts` (`Effects`); `src/render/wounds.ts` (`Wounds`, `buildWounds`, `showWounds`, `WOUND_STAGES`); `src/render/retroPass.ts` (`RetroPass`, `RetroMode`).
+- **Rendering:** `src/render/gameRenderer.ts` (`GameRenderer`); `src/render/mapMesh.ts` (`buildMapMesh`, `buildSolidMesh`); `src/render/models.ts` (`buildCharacter`, `buildWeaponModel`, `buildViewArm`); `src/render/viewmodel.ts` (`ViewModel`, the first-person hands and arms); `src/render/textures.ts` (`makeTexture`, `makeMaterials`, `setAnisotropy`); `src/render/life.ts` (`Life`); `src/render/beams.ts` (`Beams`); `src/render/billboards.ts` (`billboardTexture`, `FRAMES`); `src/render/effects.ts` (`Effects`); `src/render/wounds.ts` (`Wounds`, `buildWounds`, `showWounds`, `WOUND_STAGES`); `src/render/retroPass.ts` (`RetroPass`, `RetroMode`: the final pass, colour grade included).
+- **Lighting:** `src/config/graphics.ts` (`AO`, `SHADOW`, `GRADE`); `src/render/ao.ts` (`AoBaker`: ambient occlusion baked into an atlas when a map loads, on the map's `aoMap`; not while editing in the map lab); `src/render/shadows.ts` (`SunShadow`, `castShadows`: call it on every new model added to the scene; `Settings.shadows`); `src/render/grade.ts` (`gradeFor`: each map's colour grade, worked out from its palette).
 - **HUD and menus:** `src/client/hud.ts` (`Hud`); `src/client/menus.ts` (`Menus`, `Screen`, `MenuCallbacks`); `src/client/scoreboard.ts`; `src/render/itemThumbs.ts` (`ItemThumbs`); `src/render/lookThumbs.ts` (`LookThumbs`); `src/render/courseThumbs.ts` (`CourseThumbs`); `src/render/headPortraits.ts` (`HeadPortraits`); `src/client/app.ts` (`handleEvents`, for the kill feed).
 - **Soundtrack:** `src/audio/composer.ts` (`Composer`, `Bar`, `MusicNote`, `Mood`: writes each song bar by bar, never a loop); `src/audio/music.ts` (`Music`, the synth: plucked-string guitars, distortion, drums, pads; `Music.render` for offline listening); `src/config/music.ts` (`MUSIC`); `src/client/app.ts` (`syncMusic`, menu or battle mood); `Settings.musicVolume`. Jukebox: a song is its mood and seed, named like `B-482913` (`songId`, `parseSongId`, `pickSong` in composer.ts; `Music.play`, `next`, `previous`, `current`); liked and blocked songs in `Settings.likedSongs`, `blockedSongs`, `favouritesOnly`; the panel is `jukeboxHtml` in `src/client/menus.ts` (main-menu sound panel and pause menu). Boss themes: `src/audio/bossThemes.ts` (`bossSong`; one writer per boss with its own riffs, drums, form and instrument: anvil, wind, bells and ticks, waves; `motif` fixes the theme, the seed arranges it) and `BOSS_THEMES` in `src/config/music.ts` (title, tuning, scale, tempo, meter); `Music.setMood(mood, boss)` from `syncMusic`.
 - **Voice:** `src/audio/voice.ts` (`VoiceChat`, `micProblem`, `mouthOpenFor`); `src/audio/voiceRules.ts` (`VOICE`); `src/net/protocol.ts` (`VoiceSignal`, `VoiceLink`); `src/client/micTest.ts` (`MicMeter`, `listMics`, `revealMicNames`); `src/audio/megaphone.ts` (`megaphone`, `MEGA`); `src/audio/pitchShifter.ts` (`loadPitchShifter`, `scheduleDeathVoice`).
@@ -130,6 +131,7 @@ such as images and audio.
 - `npm run test:boss` — `scripts/bosstest.ts`: boss mode, `src/sim/` (boss.ts), `src/maps/` (bossArenas.ts), `src/config/` (boss.ts)
 - `npm run test:i18n` — `scripts/i18ntest.ts`: translations, `src/core/` (i18n.ts, ptBR.ts)
 - `npm run test:music` — `scripts/musictest.ts`: the soundtrack's composer, `src/audio/` (composer.ts)
+- `npm run test:graphics` — `scripts/graphicstest.ts`: baked occlusion and colour grades, `src/render/` (ao.ts, grade.ts)
 
 ## Conventions
 
@@ -176,6 +178,8 @@ such as images and audio.
 - **Team maps** are hand-built and mirror images across x = 0 (RED west, BLUE east). Build each half once with
   `Kit.half`; the weapon spots are fixed but their weapons roll from the match seed, and twin spots match.
   `npm run test:gen` checks the symmetry, spawns and bot routes; `test:bots` has bots fight on each.
+- **Shadows** fall on the map only: characters, bosses and pickups cast them but stay as bright in the shade, so
+  nobody can hide there. Whoever a dark zone hides casts none (an invisible model has no shadow).
 - **Weapon spawns:** no guaranteed weapons. Each spot rolls by tier weight (`TIER_WEIGHT`), and
   legendaries have their own chance (`LEGENDARY_CHANCE`).
 - **Vehicles** (SKYSWEEPER, SLABRIDER) are pickups with a fuel or flight charge, not weapons.

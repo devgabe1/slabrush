@@ -788,6 +788,8 @@ export class Menus {
         .map(([v, l]) => `<option value="${v}" ${v === s.renderScale ? 'selected' : ''}>${l}</option>`).join('')}</select><output></output></label>
       <label class="row"><span>${t('Retro filter')}</span><select data-sel="retro">${([['dither', t('Dithered colour (default)')], ['crt', t('Dither + scanlines')], ['off', t('Off (clean)')]] as const)
         .map(([v, l]) => `<option value="${v}" ${v === s.retro ? 'selected' : ''}>${l}</option>`).join('')}</select><output></output></label>
+      <label class="row"><span>${t('Shadows')}</span><select data-sel="shadows">${([['off', t('Off')], ['low', t('Low (default)')], ['high', t('High')]] as const)
+        .map(([v, l]) => `<option value="${v}" ${v === s.shadows ? 'selected' : ''}>${l}</option>`).join('')}</select><output></output></label>
       <label class="row"><span>${t('Voice chat')}</span><select data-sel="voice">${([['open', t('Open mic (default)')], ['ptt', `${t('Push to talk')} (${keyLabel(s.keys.talk)})`], ['off', t('Off')]] as const)
         .map(([v, l]) => `<option value="${v}" ${v === s.voice ? 'selected' : ''}>${l}</option>`).join('')}</select><output></output></label>
       ${slider('voiceVolume', t('Voice volume'), 0, 2, 0.05, s.voiceVolume)}
@@ -1177,7 +1179,7 @@ export class Menus {
       return;
     }
     if (t0.dataset.sel === 'lang') { this.setLanguage(t0.value === 'en' ? 'en' : 'pt'); return; }
-    const sel = t0.dataset.sel as 'retro' | 'crosshair' | 'voice' | 'micDevice' | 'autoFullscreen' | undefined;
+    const sel = t0.dataset.sel as 'retro' | 'shadows' | 'crosshair' | 'voice' | 'micDevice' | 'autoFullscreen' | undefined;
     if (sel) {
       (this.settings[sel] as string) = t0.value;
       this.changed();
